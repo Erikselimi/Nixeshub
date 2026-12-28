@@ -5,6 +5,7 @@
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 assert(player, "Run this from the Roblox Studio Client command context during Play mode.")
@@ -106,10 +107,82 @@ player.CharacterAdded:Connect(function()
 	end
 end)
 
+local eggTween
+local eggMotionHumanoid
+local eggOldPlatformStand
+local eggOldAutoRotate
+
+local function restoreEggMotion()
+	if eggMotionHumanoid and eggMotionHumanoid.Parent then
+		eggMotionHumanoid.PlatformStand = eggOldPlatformStand
+		eggMotionHumanoid.AutoRotate = eggOldAutoRotate
+	end
+	eggMotionHumanoid = nil
+end
+
+local function slideToCherryBlossomEgg()
+	local activeEggs = workspace:FindFirstChild("ActiveEggs")
+	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
+
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then return false, "Character is not ready" end
+
+	local targetEgg
+	local nearestDistance = math.huge
+	for _, candidate in ipairs(activeEggs:GetChildren()) do
+		if candidate:IsA("Model")
+			and string.match(candidate.Name, "^EGG_%d+$")
+			and candidate:GetAttribute("Zone") == "Cherry Blossom" then
+			local distance = (candidate:GetPivot().Position - root.Position).Magnitude
+			if distance < nearestDistance then
+				nearestDistance = distance
+				targetEgg = candidate
+			end
+		end
+	end
+	if not targetEgg then return false, "No Cherry Blossom egg found in ActiveEggs" end
+
+	if eggTween then
+		local previousTween = eggTween
+		eggTween = nil
+		previousTween:Cancel()
+		restoreEggMotion()
+	end
+	if fly.enabled then stopFlight() end
+
+	eggMotionHumanoid = humanoid
+	eggOldPlatformStand = humanoid.PlatformStand
+	eggOldAutoRotate = humanoid.AutoRotate
+	humanoid.PlatformStand = true
+	humanoid.AutoRotate = false
+	local raisedCFrame = root.CFrame + Vector3.new(0, 2, 0)
+	root.CFrame = raisedCFrame
+
+	local targetPosition = targetEgg:GetPivot().Position + Vector3.new(0, 2, 0)
+	local distance = (targetPosition - raisedCFrame.Position).Magnitude
+	local duration = math.clamp(distance / 55, 0.25, 10)
+	local targetCFrame = raisedCFrame + (targetPosition - raisedCFrame.Position)
+	local tween = TweenService:Create(
+		root,
+		TweenInfo.new(duration, Enum.EasingStyle.Linear),
+		{ CFrame = targetCFrame }
+	)
+	eggTween = tween
+	tween.Completed:Connect(function(playbackState)
+		if eggTween ~= tween then return end
+		eggTween = nil
+		restoreEggMotion()
+	end)
+	tween:Play()
+	return true, "Sliding to " .. targetEgg.Name
+end
+
 -- Add place-specific pages under the matching place ID. This table is embedded
 -- so the entire prototype can be pasted and run as one client script.
 local featuresByPlaceId = {
-	[tostring(game.PlaceId)] = {
+	["120227620536802"] = {
 		Title = "Game Feature Preview",
 		Pages = {
 			{
@@ -163,6 +236,22 @@ local featuresByPlaceId = {
 				title = "World",
 				description = "Put this game's world controls on a page",
 				actions = {},
+			},
+			{
+				id = "eggs",
+				icon = "◎",
+				title = "Eggs",
+				description = "Find and move to a Cherry Blossom egg",
+				actions = {
+					{
+						id = "cherry_blossom_egg",
+						title = "Go to Cherry Blossom egg",
+						description = "Lifts 2 studs, then slides to the nearest matching egg",
+						kind = "button",
+						buttonText = "Go",
+						run = slideToCherryBlossomEgg,
+					},
+				},
 			},
 		},
 	},
@@ -442,7 +531,8 @@ local function renderPage(page)
 			end
 
 			local function runAction(value)
-				local nextValue = value
+				local nextValue
+				if action.kind == "toggle" then nextValue = value end
 				local ok, result, message = pcall(action.run or function() return true end, nextValue)
 				if not ok or result == false then
 					setStatus((not ok and tostring(result)) or message or "Action failed", false)
@@ -474,8 +564,7 @@ local function renderPage(page)
 				end)
 			else
 				control.Activated:Connect(function()
-					local value
-					if action.kind == "toggle" then value = not enabled end
+					local value = action.kind == "toggle" and not enabled or nil
 					runAction(value)
 				end)
 			end
