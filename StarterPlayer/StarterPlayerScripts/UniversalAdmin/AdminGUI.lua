@@ -1,23 +1,88 @@
--- LocalScript: StarterPlayer/StarterPlayerScripts/UniversalAdmin/AdminGUI
--- Local UI prototype. Feature callbacks here run on this client only.
+-- Universal Admin local UI prototype.
+-- Paste/run this in the Roblox Studio CLIENT command context during a test.
+-- Everything in this script is local to the client and is only a UI preview.
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
+assert(player, "Run this from the Roblox Studio Client command context during Play mode.")
 local playerGui = player:WaitForChild("PlayerGui")
-local featureFolder = script.Parent:WaitForChild("Features")
-local moduleScript = featureFolder:FindFirstChild(tostring(game.PlaceId))
 
-local feature = { Title = "Universal Admin", Pages = {} }
-if moduleScript and moduleScript:IsA("ModuleScript") then
-	local ok, result = pcall(require, moduleScript)
-	if ok and type(result) == "table" then
-		feature = result
-	else
-		warn("UniversalAdmin: couldn't load local feature module", result)
-	end
-end
+-- Add place-specific pages under the matching place ID. This table is embedded
+-- so the entire prototype can be pasted and run as one client script.
+local featuresByPlaceId = {
+	[tostring(game.PlaceId)] = {
+		Title = "Game Feature Preview",
+		Pages = {
+			{
+				id = "player",
+				icon = "◉",
+				title = "Player",
+				description = "Reusable controls for player related features",
+				actions = {
+					{
+						id = "sample_toggle",
+						title = "Sample toggle",
+						description = "A reusable on or off control",
+						kind = "toggle",
+						default = false,
+						run = function(_enabled) return true, "Preview toggle changed" end,
+					},
+					{
+						id = "sample_action",
+						title = "Sample action",
+						description = "A reusable one click action button",
+						kind = "button",
+						buttonText = "Run",
+						run = function() return true, "Preview action ran" end,
+					},
+				},
+			},
+			{
+				id = "world",
+				icon = "◇",
+				title = "World",
+				description = "Put this game's world controls on a page",
+				actions = {},
+			},
+		},
+	},
+}
+
+local feature = featuresByPlaceId[tostring(game.PlaceId)] or {
+	Title = "Universal Admin Preview",
+	Pages = {
+		{
+			id = "preview",
+			icon = "✦",
+			title = "Preview",
+			description = "Example controls to preview the reusable panel",
+			actions = {
+				{
+					id = "sample_toggle",
+					title = "Sample toggle",
+					description = "A reusable on or off control",
+					kind = "toggle",
+					default = false,
+					run = function() return true, "Preview toggle changed" end,
+				},
+				{
+					id = "sample_action",
+					title = "Sample action",
+					description = "A reusable one click action button",
+					kind = "button",
+					buttonText = "Run",
+					run = function() return true, "Preview action ran" end,
+				},
+			},
+		},
+	},
+}
+
+-- Remove an earlier copy when re-running the command-bar script.
+local oldGui = playerGui:FindFirstChild("UniversalAdminGui")
+if oldGui then oldGui:Destroy() end
 
 local theme = {
 	background = Color3.fromRGB(17, 19, 25),
