@@ -131,6 +131,11 @@ local eggOldPlatformStand
 local eggOldAutoRotate
 local pendingPickupEggId
 local pickupTransparency = {}
+local selectedEggZone
+local autoFarmEnabled = false
+local autoFarmToken = 0
+local runAutofarmCycle
+local slideToEggInZone
 
 local function setPickupTransparency(character, isTransparent)
 	if isTransparent then
@@ -193,6 +198,14 @@ local function activateEggStealPrompt(targetEgg)
 		if pendingPickupEggId == targetEgg.Name then
 			pendingPickupEggId = nil
 			setPickupTransparency(player.Character, false)
+			local token = autoFarmToken
+			if autoFarmEnabled then
+				task.delay(1, function()
+					if autoFarmEnabled and token == autoFarmToken and runAutofarmCycle then
+						runAutofarmCycle(token)
+					end
+				end)
+			end
 		end
 	end)
 	local ok, message = pcall(function()
@@ -233,7 +246,10 @@ local function slideBackToGrassPart()
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not root or not humanoid then return end
+	if not root or not humanoid then
+		setPickupTransparency(player.Character, false)
+		return
+	end
 
 	local startCFrame = root.CFrame
 	local targetCFrame = CFrame.new(targetPosition + Vector3.new(0, 3, 0)) * startCFrame.Rotation
@@ -262,6 +278,14 @@ local function slideBackToGrassPart()
 			warn("UniversalAdmin: return slide did not complete")
 		end
 		setPickupTransparency(player.Character, false)
+		if playbackState == Enum.PlaybackState.Completed and autoFarmEnabled then
+			local token = autoFarmToken
+			task.delay(0.6, function()
+				if autoFarmEnabled and token == autoFarmToken and runAutofarmCycle then
+					runAutofarmCycle(token)
+				end
+			end)
+		end
 	end)
 	tween:Play()
 end
@@ -281,7 +305,7 @@ local function normalizeZone(value)
 	return string.lower(compact)
 end
 
-local function slideToEggInZone(zoneName)
+slideToEggInZone = function(zoneName)
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
 	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
 
@@ -342,6 +366,38 @@ local function slideToEggInZone(zoneName)
 	end)
 	tween:Play()
 	return true, "Sliding to " .. targetEgg.Name
+end
+
+runAutofarmCycle = function(token)
+	if not autoFarmEnabled or token ~= autoFarmToken then return end
+	local ok, message = slideToEggInZone(selectedEggZone)
+	if not ok then
+		warn("UniversalAdmin autofarm:", message)
+		task.delay(2, function()
+			if autoFarmEnabled and token == autoFarmToken then
+				runAutofarmCycle(token)
+			end
+		end)
+	end
+end
+
+local function setAutofarmEnabled(enabled)
+	autoFarmEnabled = enabled == true
+	autoFarmToken += 1
+	if not autoFarmEnabled then
+		pendingPickupEggId = nil
+		if eggTween then
+			local previousTween = eggTween
+			eggTween = nil
+			previousTween:Cancel()
+			restoreEggMotion()
+		end
+		setPickupTransparency(player.Character, false)
+		return true, "Autofarm stopped"
+	end
+	local token = autoFarmToken
+	task.defer(runAutofarmCycle, token)
+	return true, "Autofarm started: " .. selectedEggZone
 end
 
 -- Add place-specific pages under the matching place ID. This table is embedded
@@ -421,23 +477,55 @@ local eggZones = {
 }
 
 local actionColorsByName = {}
+local zoneColorsByTitle = {}
+local zoneOptions = {}
 for _, zone in ipairs(eggZones) do
-	local selectedZone = zone.title
 	actionColorsByName[zone.id] = zone.color
-	local actions = featuresByPlaceId["120227620536802"].Pages[2].actions
-	table.insert(actions, {
-		id = zone.id,
-		title = "Go to " .. zone.title .. " egg",
-		description = "Lifts 2 studs, then slides to the nearest matching egg",
-		kind = "button",
-		buttonText = "Go",
-		run = function() return slideToEggInZone(zone.zone or selectedZone) end,
-	})
+	zoneColorsByTitle[zone.title] = zone.color
+	table.insert(zoneOptions, zone.title)
 end
 actionColorsByName.fly = Color3.fromRGB(116, 105, 255)
 actionColorsByName.fly_speed = Color3.fromRGB(72, 82, 105)
 actionColorsByName.player = Color3.fromRGB(116, 105, 255)
 actionColorsByName.eggs = Color3.fromRGB(222, 117, 166)
+actionColorsByName.egg_area = Color3.fromRGB(63, 73, 94)
+actionColorsByName.egg_go = Color3.fromRGB(222, 117, 166)
+actionColorsByName.autofarm = Color3.fromRGB(99, 164, 115)
+
+selectedEggZone = eggZones[1].zone or eggZones[1].title
+local eggsActions = featuresByPlaceId["120227620536802"].Pages[2].actions
+table.insert(eggsActions, {
+	id = "egg_area",
+	title = "Farm area",
+	description = "Select which zone to search",
+	kind = "dropdown",
+	value = eggZones[1].title,
+	options = zoneOptions,
+	onSelect = function(label)
+		for _, zone in ipairs(eggZones) do
+			if zone.title == label then
+				selectedEggZone = zone.zone or zone.title
+				return
+			end
+		end
+	end,
+})
+table.insert(eggsActions, {
+	id = "egg_go",
+	title = "Go to selected area",
+	description = "Slide to the nearest matching egg",
+	kind = "button",
+	buttonText = "Go",
+	run = function() return slideToEggInZone(selectedEggZone) end,
+})
+table.insert(eggsActions, {
+	id = "autofarm",
+	title = "Autofarm",
+	description = "Repeat pickup and return for the selected area",
+	kind = "toggle",
+	default = false,
+	run = setAutofarmEnabled,
+})
 
 local feature = featuresByPlaceId[tostring(game.PlaceId)] or {
 	Title = "Universal Admin Preview",
@@ -684,11 +772,12 @@ local function renderPage(page)
 			description.TextTruncate = Enum.TextTruncate.AtEnd
 
 			local isNumber = action.kind == "number"
+			local isDropdown = action.kind == "dropdown"
 			local control = Instance.new(isNumber and "TextBox" or "TextButton")
 			control.Name = action.id or "ActionControl"
 			control.AnchorPoint = Vector2.new(1, 0.5)
 			control.Position = UDim2.new(1, -14, 0.5, 0)
-			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or (isNumber and 82 or 100), 32)
+			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or (isNumber and 82 or (isDropdown and 132 or 100)), 32)
 			control.Font = Enum.Font.GothamMedium
 			control.TextSize = 12
 			control.TextColor3 = theme.text
@@ -709,6 +798,8 @@ local function renderPage(page)
 				control.PlaceholderText = "Value"
 				control.ClearTextOnFocus = false
 				control.BackgroundColor3 = theme.surface
+			elseif isDropdown then
+				control.Text = tostring(action.value or (action.options and action.options[1]) or "Select") .. "  ▾"
 			else
 				control.Text = action.buttonText or "Run"
 			end
@@ -728,7 +819,61 @@ local function renderPage(page)
 				return true
 			end
 
-			if isNumber then
+			if isDropdown then
+				local options = action.options or {}
+				local menu = Instance.new("ScrollingFrame")
+				menu.Name = action.id .. "Options"
+				menu.Visible = false
+				menu.BackgroundColor3 = theme.surface
+				menu.BorderSizePixel = 0
+				menu.ScrollBarThickness = 4
+				menu.ScrollBarImageColor3 = theme.muted
+				menu.CanvasSize = UDim2.new(0, 0, 0, #options * 32)
+				menu.Size = UDim2.fromOffset(170, math.min(#options * 32, 224))
+				menu.ZIndex = 40
+				menu.Parent = gui
+				round(menu, 8)
+				stroke(menu)
+				local menuLayout = Instance.new("UIListLayout")
+				menuLayout.Padding = UDim.new(0, 2)
+				menuLayout.Parent = menu
+				control.Destroying:Connect(function() menu:Destroy() end)
+				control.Activated:Connect(function()
+					if menu.Visible then
+						menu.Visible = false
+						return
+					end
+					local camera = workspace.CurrentCamera
+					local menuHeight = math.min(#options * 32, 224)
+					local x = control.AbsolutePosition.X
+					local y = control.AbsolutePosition.Y + control.AbsoluteSize.Y + 4
+					if camera and y + menuHeight > camera.ViewportSize.Y then
+						y = control.AbsolutePosition.Y - menuHeight - 4
+					end
+					menu.Position = UDim2.fromOffset(x, math.max(0, y))
+					menu.Visible = true
+				end)
+				for _, option in ipairs(options) do
+					local optionButton = Instance.new("TextButton")
+					optionButton.Name = tostring(option)
+					optionButton.Size = UDim2.new(1, -4, 0, 30)
+					optionButton.BackgroundColor3 = zoneColorsByTitle[option] or theme.card
+					optionButton.Text = "  " .. tostring(option)
+					optionButton.TextColor3 = theme.text
+					optionButton.TextXAlignment = Enum.TextXAlignment.Left
+					optionButton.TextSize = 12
+					optionButton.Font = Enum.Font.GothamMedium
+					optionButton.ZIndex = 41
+					optionButton.Parent = menu
+					round(optionButton, 6)
+					optionButton.Activated:Connect(function()
+						action.value = option
+						control.Text = tostring(option) .. "  ▾"
+						menu.Visible = false
+						if action.onSelect then action.onSelect(option) end
+					end)
+				end
+			elseif isNumber then
 				control.FocusLost:Connect(function()
 					local value = tonumber(control.Text)
 					if not value then
