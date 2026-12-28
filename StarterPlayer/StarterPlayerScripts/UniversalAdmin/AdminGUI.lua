@@ -137,6 +137,27 @@ local function restoreEggMotion()
 	eggMotionHumanoid = nil
 end
 
+local function activateEggStealPrompt(targetEgg)
+	local egg = targetEgg:FindFirstChild("Egg")
+	local defaultEgg = egg and egg:FindFirstChild("default")
+	local promptOrigin = defaultEgg and defaultEgg:FindFirstChild("StealPromptOrigin")
+	local prompt = promptOrigin and promptOrigin:FindFirstChild("StealPrompt")
+	if not prompt or not prompt:IsA("ProximityPrompt") then
+		warn("UniversalAdmin: StealPrompt was not found under", targetEgg:GetFullName())
+		return
+	end
+
+	local ok, message = pcall(function()
+		prompt.HoldDuration = 0.01
+		prompt:InputHoldBegin()
+		task.wait(0.03)
+		prompt:InputHoldEnd()
+	end)
+	if not ok then
+		warn("UniversalAdmin: couldn't activate StealPrompt:", message)
+	end
+end
+
 local function slideToEggInZone(zoneName)
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
 	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
@@ -179,7 +200,7 @@ local function slideToEggInZone(zoneName)
 
 	local targetPosition = targetEgg:GetPivot().Position + Vector3.new(0, 2, 0)
 	local distance = (targetPosition - raisedCFrame.Position).Magnitude
-	local duration = math.clamp(distance / 55, 0.25, 10)
+	local duration = math.clamp(distance / 150, 0.1, 3)
 	local targetCFrame = raisedCFrame + (targetPosition - raisedCFrame.Position)
 	local tween = TweenService:Create(
 		root,
@@ -191,6 +212,9 @@ local function slideToEggInZone(zoneName)
 		if eggTween ~= tween then return end
 		eggTween = nil
 		restoreEggMotion()
+		if playbackState == Enum.PlaybackState.Completed then
+			task.spawn(activateEggStealPrompt, targetEgg)
+		end
 	end)
 	tween:Play()
 	return true, "Sliding to " .. targetEgg.Name
