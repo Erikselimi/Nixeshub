@@ -141,6 +141,7 @@ local pickupCollision = {}
 local noclipActive = false
 local noclipConnection
 local selectedEggZone
+local eggTravelSpeed = 100
 local autoFarmEnabled = false
 local autoFarmToken = 0
 local savedReturnCFrame
@@ -470,7 +471,7 @@ slideToEggInZone = function(zoneName)
 
 	local targetPosition = targetEgg:GetPivot().Position + Vector3.new(0, 2, 0)
 	local distance = (targetPosition - raisedCFrame.Position).Magnitude
-	local duration = math.clamp(distance / 150, 0.1, 3)
+	local duration = math.max(distance / eggTravelSpeed, 0.03)
 	local targetCFrame = raisedCFrame + (targetPosition - raisedCFrame.Position)
 	local tween = TweenService:Create(
 		root,
@@ -624,6 +625,7 @@ actionColorsByName.player = Color3.fromRGB(116, 105, 255)
 actionColorsByName.eggs = Color3.fromRGB(222, 117, 166)
 actionColorsByName.egg_area = Color3.fromRGB(63, 73, 94)
 actionColorsByName.egg_go = Color3.fromRGB(222, 117, 166)
+actionColorsByName.egg_speed = Color3.fromRGB(72, 82, 105)
 actionColorsByName.autofarm = Color3.fromRGB(99, 164, 115)
 
 selectedEggZone = eggZones[1].zone or eggZones[1].title
@@ -651,6 +653,19 @@ table.insert(eggsActions, {
 	kind = "button",
 	buttonText = "Go",
 	run = function() return slideToEggInZone(selectedEggZone) end,
+})
+table.insert(eggsActions, {
+	id = "egg_speed",
+	title = "Travel speed",
+	description = "Outbound speed from 1 to 5000 studs per second",
+	kind = "number",
+	value = eggTravelSpeed,
+	min = 1,
+	max = 5000,
+	run = function(value)
+		eggTravelSpeed = value
+		return true, "Egg travel speed set to " .. tostring(value)
+	end,
 })
 table.insert(eggsActions, {
 	id = "egg_diagnostics",
