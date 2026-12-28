@@ -3,6 +3,7 @@
 -- Everything in this script is local to the client and is only a UI preview.
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -128,6 +129,7 @@ local eggTween
 local eggMotionHumanoid
 local eggOldPlatformStand
 local eggOldAutoRotate
+local pendingPickupEggId
 
 local function restoreEggMotion()
 	if eggMotionHumanoid and eggMotionHumanoid.Parent then
@@ -147,6 +149,7 @@ local function activateEggStealPrompt(targetEgg)
 		return
 	end
 
+	pendingPickupEggId = targetEgg.Name
 	local ok, message = pcall(function()
 		prompt.HoldDuration = 0.01
 		prompt:InputHoldBegin()
@@ -157,6 +160,69 @@ local function activateEggStealPrompt(targetEgg)
 		warn("UniversalAdmin: couldn't activate StealPrompt:", message)
 	end
 end
+
+local function slideBackToGrassPart()
+	local map = workspace:FindFirstChild("Map")
+	local grass = map and map:FindFirstChild("Grass")
+	local model = grass and grass:FindFirstChild("Model")
+	local destination = model and model:GetChildren()[3]
+	if not destination then
+		warn("UniversalAdmin: workspace.Map.Grass.Model child 3 was not found")
+		return
+	end
+
+	local targetPosition
+	if destination:IsA("BasePart") then
+		targetPosition = destination.Position
+	elseif destination:IsA("Model") then
+		targetPosition = destination:GetPivot().Position
+	elseif destination:IsA("Attachment") then
+		targetPosition = destination.WorldPosition
+	else
+		warn("UniversalAdmin: Grass Model child 3 is not a part, model, or attachment")
+		return
+	end
+
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then return end
+
+	local startCFrame = root.CFrame
+	local targetCFrame = CFrame.new(targetPosition + Vector3.new(0, 2, 0)) * startCFrame.Rotation
+	local duration = math.max((targetPosition - root.Position).Magnitude / 70, 0.03)
+	local oldPlatformStand = humanoid.PlatformStand
+	local oldAutoRotate = humanoid.AutoRotate
+	humanoid.PlatformStand = true
+	humanoid.AutoRotate = false
+
+	local tween = TweenService:Create(
+		root,
+		TweenInfo.new(duration, Enum.EasingStyle.Linear),
+		{ CFrame = targetCFrame }
+	)
+	tween.Completed:Connect(function(playbackState)
+		if humanoid.Parent then
+			humanoid.PlatformStand = oldPlatformStand
+			humanoid.AutoRotate = oldAutoRotate
+			if not oldPlatformStand then humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end
+		end
+		if playbackState ~= Enum.PlaybackState.Completed then
+			warn("UniversalAdmin: return slide did not complete")
+		end
+	end)
+	tween:Play()
+end
+
+local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local eggRemotes = remotes:WaitForChild("Eggs")
+local eggPickedUpEvent = eggRemotes:WaitForChild("EggPickedUp")
+eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
+	if not pendingPickupEggId or tostring(eggId) ~= pendingPickupEggId then return end
+	if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then return end
+	pendingPickupEggId = nil
+	task.spawn(slideBackToGrassPart)
+end)
 
 local function slideToEggInZone(zoneName)
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
@@ -181,6 +247,7 @@ local function slideToEggInZone(zoneName)
 		end
 	end
 	if not targetEgg then return false, "No " .. zoneName .. " egg found in ActiveEggs" end
+	pendingPickupEggId = nil
 
 	if eggTween then
 		local previousTween = eggTween
