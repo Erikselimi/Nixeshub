@@ -130,6 +130,43 @@ local eggMotionHumanoid
 local eggOldPlatformStand
 local eggOldAutoRotate
 local pendingPickupEggId
+local pickupTransparency = {}
+
+local function setPickupTransparency(character, isTransparent)
+	if isTransparent then
+		for instance, oldValue in pairs(pickupTransparency) do
+			if instance.Parent then
+				if instance:IsA("BasePart") then
+					instance.LocalTransparencyModifier = oldValue
+				elseif instance:IsA("Decal") or instance:IsA("Texture") then
+					instance.Transparency = oldValue
+				end
+			end
+		end
+		table.clear(pickupTransparency)
+		for _, instance in ipairs(character:GetDescendants()) do
+			if instance:IsA("BasePart") then
+				pickupTransparency[instance] = instance.LocalTransparencyModifier
+				instance.LocalTransparencyModifier = 1
+			elseif instance:IsA("Decal") or instance:IsA("Texture") then
+				pickupTransparency[instance] = instance.Transparency
+				instance.Transparency = 1
+			end
+		end
+		return
+	end
+
+	for instance, oldValue in pairs(pickupTransparency) do
+		if instance.Parent then
+			if instance:IsA("BasePart") then
+				instance.LocalTransparencyModifier = oldValue
+			elseif instance:IsA("Decal") or instance:IsA("Texture") then
+				instance.Transparency = oldValue
+			end
+		end
+	end
+	table.clear(pickupTransparency)
+end
 
 local function restoreEggMotion()
 	if eggMotionHumanoid and eggMotionHumanoid.Parent then
@@ -150,6 +187,14 @@ local function activateEggStealPrompt(targetEgg)
 	end
 
 	pendingPickupEggId = targetEgg.Name
+	local character = player.Character
+	if character then setPickupTransparency(character, true) end
+	task.delay(8, function()
+		if pendingPickupEggId == targetEgg.Name then
+			pendingPickupEggId = nil
+			setPickupTransparency(player.Character, false)
+		end
+	end)
 	local ok, message = pcall(function()
 		prompt.HoldDuration = 0.01
 		prompt:InputHoldBegin()
@@ -168,6 +213,7 @@ local function slideBackToGrassPart()
 	local destination = model and model:GetChildren()[3]
 	if not destination then
 		warn("UniversalAdmin: workspace.Map.Grass.Model child 3 was not found")
+		setPickupTransparency(player.Character, false)
 		return
 	end
 
@@ -180,6 +226,7 @@ local function slideBackToGrassPart()
 		targetPosition = destination.WorldPosition
 	else
 		warn("UniversalAdmin: Grass Model child 3 is not a part, model, or attachment")
+		setPickupTransparency(player.Character, false)
 		return
 	end
 
@@ -189,7 +236,7 @@ local function slideBackToGrassPart()
 	if not root or not humanoid then return end
 
 	local startCFrame = root.CFrame
-	local targetCFrame = CFrame.new(targetPosition + Vector3.new(0, 2, 0)) * startCFrame.Rotation
+	local targetCFrame = CFrame.new(targetPosition + Vector3.new(0, 3, 0)) * startCFrame.Rotation
 	local duration = math.max((targetPosition - root.Position).Magnitude / 70, 0.03)
 	local oldPlatformStand = humanoid.PlatformStand
 	local oldAutoRotate = humanoid.AutoRotate
@@ -202,6 +249,10 @@ local function slideBackToGrassPart()
 		{ CFrame = targetCFrame }
 	)
 	tween.Completed:Connect(function(playbackState)
+		if root.Parent then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
 		if humanoid.Parent then
 			humanoid.PlatformStand = oldPlatformStand
 			humanoid.AutoRotate = oldAutoRotate
@@ -210,6 +261,7 @@ local function slideBackToGrassPart()
 		if playbackState ~= Enum.PlaybackState.Completed then
 			warn("UniversalAdmin: return slide did not complete")
 		end
+		setPickupTransparency(player.Character, false)
 	end)
 	tween:Play()
 end
@@ -223,6 +275,10 @@ eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
 	pendingPickupEggId = nil
 	task.spawn(slideBackToGrassPart)
 end)
+
+local function normalizeZone(value)
+	return string.lower(string.gsub(tostring(value or ""), "%s+", ""))
+end
 
 local function slideToEggInZone(zoneName)
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
@@ -238,7 +294,7 @@ local function slideToEggInZone(zoneName)
 	for _, candidate in ipairs(activeEggs:GetChildren()) do
 		if candidate:IsA("Model")
 			and string.match(candidate.Name, "^EGG_%d+$")
-			and candidate:GetAttribute("Zone") == zoneName then
+			and normalizeZone(candidate:GetAttribute("Zone")) == normalizeZone(zoneName) then
 			local distance = (candidate:GetPivot().Position - root.Position).Magnitude
 			if distance < nearestDistance then
 				nearestDistance = distance
