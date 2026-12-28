@@ -264,12 +264,12 @@ local eggZones = {
 	{ id = "egg_desert", title = "Desert", color = Color3.fromRGB(206, 157, 75) },
 	{ id = "egg_jungle", title = "Jungle", color = Color3.fromRGB(26, 147, 111) },
 	{ id = "egg_artic", title = "Artic", color = Color3.fromRGB(104, 177, 219) },
-	{ id = "egg_deep_ocean", title = "Deep Ocean", color = Color3.fromRGB(47, 101, 190) },
-	{ id = "egg_dino_valley", title = "Dino Valley", color = Color3.fromRGB(158, 120, 76) },
+	{ id = "egg_deep_ocean", title = "DeepOcean", zone = "Deep Ocean", color = Color3.fromRGB(47, 101, 190) },
+	{ id = "egg_dino_valley", title = "DinoValley", zone = "Dino Valley", color = Color3.fromRGB(158, 120, 76) },
 	{ id = "egg_volcano", title = "Volcano", color = Color3.fromRGB(220, 83, 61) },
-	{ id = "egg_cosmic_realm", title = "Cosmic Realm", color = Color3.fromRGB(146, 92, 214) },
-	{ id = "egg_bamboo_forest", title = "Bamboo Forest", color = Color3.fromRGB(111, 164, 74) },
-	{ id = "egg_cherry_blossom", title = "Cherry Blossom", color = Color3.fromRGB(222, 117, 166) },
+	{ id = "egg_cosmic_realm", title = "CosmicRealm", zone = "Cosmic Realm", color = Color3.fromRGB(146, 92, 214) },
+	{ id = "egg_bamboo_forest", title = "BambooForest", zone = "Bamboo Forest", color = Color3.fromRGB(111, 164, 74) },
+	{ id = "egg_cherry_blossom", title = "CherryBlossom", zone = "Cherry Blossom", color = Color3.fromRGB(222, 117, 166) },
 }
 
 local actionColorsByName = {}
@@ -283,7 +283,7 @@ for _, zone in ipairs(eggZones) do
 		description = "Lifts 2 studs, then slides to the nearest matching egg",
 		kind = "button",
 		buttonText = "Go",
-		run = function() return slideToEggInZone(selectedZone) end,
+		run = function() return slideToEggInZone(zone.zone or selectedZone) end,
 	})
 end
 actionColorsByName.fly = Color3.fromRGB(116, 105, 255)
