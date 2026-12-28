@@ -132,6 +132,7 @@ local eggOldPlatformStand
 local eggOldAutoRotate
 local eggOldRootAnchored
 local pendingPickupEggId
+local pickupAttemptToken = 0
 local pickupTransparency = {}
 local pickupCollision = {}
 local noclipActive = false
@@ -221,10 +222,12 @@ local function activateEggStealPrompt(targetEgg)
 	end
 
 	pendingPickupEggId = targetEgg.Name
+	pickupAttemptToken += 1
+	local attemptToken = pickupAttemptToken
 	local character = player.Character
 	if character then setPickupTransparency(character, true) end
 	task.delay(8, function()
-		if pendingPickupEggId == targetEgg.Name then
+		if pendingPickupEggId == targetEgg.Name and pickupAttemptToken == attemptToken then
 			pendingPickupEggId = nil
 			setPickupTransparency(player.Character, false)
 			setPickupNoclip(player.Character, false)
