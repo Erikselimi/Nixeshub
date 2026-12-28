@@ -143,6 +143,7 @@ local noclipConnection
 local selectedEggZone
 local autoFarmEnabled = false
 local autoFarmToken = 0
+local savedReturnCFrame
 local runAutofarmCycle
 local slideToEggInZone
 
@@ -268,27 +269,10 @@ local function activateEggStealPrompt(targetEgg)
 	end
 end
 
-local function slideBackToGrassPart()
-	local map = workspace:FindFirstChild("Map")
-	local grass = map and map:FindFirstChild("Grass")
-	local model = grass and grass:FindFirstChild("Model")
-	local destination = model and (model:FindFirstChild("ReturnPoint") or model:GetChildren()[3])
-	if not destination then
-		warn("UniversalAdmin: workspace.Map.Grass.Model child 3 was not found")
-		setPickupTransparency(player.Character, false)
-		setPickupNoclip(player.Character, false)
-		return
-	end
 
-	local targetPosition
-	if destination:IsA("BasePart") then
-		targetPosition = destination.Position
-	elseif destination:IsA("Model") then
-		targetPosition = destination:GetPivot().Position
-	elseif destination:IsA("Attachment") then
-		targetPosition = destination.WorldPosition
-	else
-		warn("UniversalAdmin: Grass Model child 3 is not a part, model, or attachment")
+local function slideBackToStartPosition()
+	if not savedReturnCFrame then
+		warn("UniversalAdmin: saved return position is missing")
 		setPickupTransparency(player.Character, false)
 		setPickupNoclip(player.Character, false)
 		return
@@ -303,9 +287,8 @@ local function slideBackToGrassPart()
 		return
 	end
 
-	local startCFrame = root.CFrame
-	local targetCFrame = CFrame.new(targetPosition + Vector3.new(0, 3, 0)) * startCFrame.Rotation
-	local duration = math.max((targetPosition - root.Position).Magnitude / 70, 0.03)
+	local targetCFrame = savedReturnCFrame
+	local duration = math.max((targetCFrame.Position - root.Position).Magnitude / 70, 0.03)
 	local oldPlatformStand = humanoid.PlatformStand
 	local oldAutoRotate = humanoid.AutoRotate
 	local oldRootAnchored = root.Anchored
@@ -341,6 +324,8 @@ local function slideBackToGrassPart()
 					runAutofarmCycle(token)
 				end
 			end)
+		elseif not autoFarmEnabled then
+			savedReturnCFrame = nil
 		end
 	end)
 	tween:Play()
@@ -355,7 +340,7 @@ if eggPickedUpEvent and eggPickedUpEvent:IsA("RemoteEvent") then
 		if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then return end
 		pendingPickupEggId = nil
 		pickupAttemptToken += 1
-		task.spawn(slideBackToGrassPart)
+		task.spawn(slideBackToStartPosition)
 	end)
 else
 	warn("UniversalAdmin: optional EggPickedUp RemoteEvent is unavailable; return confirmation is disabled")
@@ -422,6 +407,7 @@ slideToEggInZone = function(zoneName)
 		local detail = #zoneNames > 0 and (" Zones seen: " .. table.concat(zoneNames, ", ")) or " No Zone attributes found."
 		return false, "No " .. zoneName .. " egg found in ActiveEggs." .. detail
 	end
+	if not autoFarmEnabled then savedReturnCFrame = root.CFrame end
 	pendingPickupEggId = nil
 	pickupAttemptToken += 1
 
@@ -484,6 +470,12 @@ local function setAutofarmEnabled(enabled)
 	if enabled and not eggPickedUpEvent then
 		return false, "Autofarm needs the EggPickedUp RemoteEvent"
 	end
+	if enabled then
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not root then return false, "Character is not ready" end
+		savedReturnCFrame = root.CFrame
+	end
 	autoFarmEnabled = enabled == true
 	autoFarmToken += 1
 	if not autoFarmEnabled then
@@ -497,6 +489,7 @@ local function setAutofarmEnabled(enabled)
 		end
 		setPickupTransparency(player.Character, false)
 		setPickupNoclip(player.Character, false)
+		if not eggTween then savedReturnCFrame = nil end
 		return true, "Autofarm stopped"
 	end
 	local token = autoFarmToken
@@ -617,7 +610,7 @@ table.insert(eggsActions, {
 table.insert(eggsActions, {
 	id = "egg_go",
 	title = "Go to selected area",
-	description = "Slide to the nearest matching egg",
+	description = "Pickup, then return to the position where you started",
 	kind = "button",
 	buttonText = "Go",
 	run = function() return slideToEggInZone(selectedEggZone) end,
@@ -633,7 +626,7 @@ table.insert(eggsActions, {
 table.insert(eggsActions, {
 	id = "autofarm",
 	title = "Autofarm",
-	description = "Repeat pickup and return for the selected area",
+	description = "Repeat pickup and return to your saved starting position",
 	kind = "toggle",
 	default = false,
 	run = setAutofarmEnabled,

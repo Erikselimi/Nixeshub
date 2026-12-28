@@ -16,10 +16,11 @@ For place ID `120227620536802`, the **Eggs** page checks direct child models in
 `workspace.ActiveEggs` named `EGG_<digits>` for the `Zone` attribute equal to
 one of these zones: Grassland, Forest, Desert, Jungle, Artic, Deep Ocean, Dino
 Valley, Volcano, Cosmic Realm, Bamboo Forest, or Cherry Blossom. The Eggs page
-has an area dropdown, a one-trip button, and an Autofarm toggle. Autofarm
-repeats the trip, waits for a matching `EggPickedUp.OnClientEvent`, then slides
-back to `workspace.Map.Grass.Model:GetChildren()[3]` at 70 studs per second
-before starting the next trip. Zone matching ignores spaces and capitalization.
+has an area dropdown, a one-trip button, an egg diagnostics button, and an
+Autofarm toggle. It saves the character's starting CFrame, waits for a matching
+`EggPickedUp.OnClientEvent`, then slides back at 70 studs per second. Autofarm
+repeats from that same saved position. Zone matching ignores spaces and
+capitalization.
 
 The feature/page data is at the top of the same file, so the whole preview is
 one pasteable script. Add pages and actions to `featuresByPlaceId` for the game
