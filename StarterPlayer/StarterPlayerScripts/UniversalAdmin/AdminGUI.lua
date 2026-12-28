@@ -136,7 +136,7 @@ window.AnchorPoint = Vector2.new(0.5, 0.5)
 window.Position = UDim2.fromScale(0.5, 0.5)
 window.Size = UDim2.new(0.82, 0, 0.78, 0)
 window.BackgroundColor3 = theme.background
-window.Visible = false
+window.Visible = true
 window.Parent = gui
 round(window, 14)
 stroke(window, theme.line)
