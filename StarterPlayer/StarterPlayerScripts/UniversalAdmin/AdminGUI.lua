@@ -367,6 +367,29 @@ local function normalizeZone(value)
 	return compact
 end
 
+local function diagnoseActiveEggs()
+	local activeEggs = workspace:FindFirstChild("ActiveEggs")
+	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
+
+	local count = 0
+	print("=== UniversalAdmin egg diagnostics ===")
+	for _, instance in ipairs(activeEggs:GetDescendants()) do
+		if instance:IsA("Model") and string.match(instance.Name, "^EGG_%d+$") then
+			count += 1
+			local ok, position = pcall(function() return instance:GetPivot().Position end)
+			local prompt = instance:FindFirstChild("StealPrompt", true)
+			print(
+				"Egg:", instance:GetFullName(),
+				"Zone:", tostring(instance:GetAttribute("Zone")),
+				"Position:", ok and tostring(position) or "unavailable",
+				"Prompt:", prompt and (prompt:GetFullName() .. " [" .. prompt.ClassName .. "]") or "missing"
+			)
+		end
+	end
+	print("Egg models found:", count)
+	return true, "Printed " .. tostring(count) .. " egg models to Output"
+end
+
 slideToEggInZone = function(zoneName)
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
 	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
@@ -598,6 +621,14 @@ table.insert(eggsActions, {
 	kind = "button",
 	buttonText = "Go",
 	run = function() return slideToEggInZone(selectedEggZone) end,
+})
+table.insert(eggsActions, {
+	id = "egg_diagnostics",
+	title = "Diagnose eggs",
+	description = "Print egg zones, positions, and prompt paths to Output",
+	kind = "button",
+	buttonText = "Scan",
+	run = diagnoseActiveEggs,
 })
 table.insert(eggsActions, {
 	id = "autofarm",
