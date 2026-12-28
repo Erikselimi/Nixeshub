@@ -14,8 +14,9 @@ local playerGui = player:WaitForChild("PlayerGui")
 local fly = {
 	enabled = false,
 	speed = 60,
-	velocity = nil,
-	gyro = nil,
+	attachment = nil,
+	linearVelocity = nil,
+	alignOrientation = nil,
 	root = nil,
 	humanoid = nil,
 	oldPlatformStand = false,
@@ -26,11 +27,15 @@ local fly = {
 local function stopFlight()
 	fly.enabled = false
 	if fly.step then fly.step:Disconnect(); fly.step = nil end
-	if fly.velocity then fly.velocity:Destroy(); fly.velocity = nil end
-	if fly.gyro then fly.gyro:Destroy(); fly.gyro = nil end
+	if fly.linearVelocity then fly.linearVelocity:Destroy(); fly.linearVelocity = nil end
+	if fly.alignOrientation then fly.alignOrientation:Destroy(); fly.alignOrientation = nil end
+	if fly.attachment then fly.attachment:Destroy(); fly.attachment = nil end
 	if fly.humanoid and fly.humanoid.Parent then
 		fly.humanoid.PlatformStand = fly.oldPlatformStand
 		fly.humanoid.AutoRotate = fly.oldAutoRotate
+		if not fly.oldPlatformStand then
+			fly.humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
 	end
 	fly.root = nil
 	fly.humanoid = nil
@@ -41,8 +46,9 @@ local function startFlight()
 	local root = character:WaitForChild("HumanoidRootPart")
 	local humanoid = character:WaitForChild("Humanoid")
 	if fly.step then fly.step:Disconnect(); fly.step = nil end
-	if fly.velocity then fly.velocity:Destroy() end
-	if fly.gyro then fly.gyro:Destroy() end
+	if fly.linearVelocity then fly.linearVelocity:Destroy() end
+	if fly.alignOrientation then fly.alignOrientation:Destroy() end
+	if fly.attachment then fly.attachment:Destroy() end
 
 	fly.root = root
 	fly.humanoid = humanoid
@@ -51,22 +57,31 @@ local function startFlight()
 	humanoid.PlatformStand = true
 	humanoid.AutoRotate = false
 
-	local velocity = Instance.new("BodyVelocity")
-	velocity.Name = "LocalAdminFlyVelocity"
-	velocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-	velocity.P = 25000
-	velocity.Velocity = Vector3.zero
-	velocity.Parent = root
-	fly.velocity = velocity
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "LocalAdminFlyAttachment"
+	attachment.Parent = root
+	fly.attachment = attachment
 
-	local gyro = Instance.new("BodyGyro")
-	gyro.Name = "LocalAdminFlyGyro"
-	gyro.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-	gyro.P = 18000
-	gyro.D = 900
-	gyro.CFrame = root.CFrame
-	gyro.Parent = root
-	fly.gyro = gyro
+	local velocity = Instance.new("LinearVelocity")
+	velocity.Name = "LocalAdminFlyVelocity"
+	velocity.Attachment0 = attachment
+	velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+	velocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+	velocity.ForceLimitsEnabled = false
+	velocity.VectorVelocity = Vector3.zero
+	velocity.Parent = root
+	fly.linearVelocity = velocity
+
+	local orientation = Instance.new("AlignOrientation")
+	orientation.Name = "LocalAdminFlyOrientation"
+	orientation.Attachment0 = attachment
+	orientation.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	orientation.RigidityEnabled = false
+	orientation.Responsiveness = 25
+	orientation.MaxTorque = math.huge
+	orientation.CFrame = root.CFrame
+	orientation.Parent = root
+	fly.alignOrientation = orientation
 
 	fly.enabled = true
 	fly.step = RunService.RenderStepped:Connect(function()
@@ -74,20 +89,22 @@ local function startFlight()
 		local camera = workspace.CurrentCamera
 		if not camera then return end
 		local direction = Vector3.zero
-		if UserInputService:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
-		if UserInputService:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
+		local look = camera.CFrame.LookVector
+		local flatForward = Vector3.new(look.X, 0, look.Z)
+		if flatForward.Magnitude > 0.001 then flatForward = flatForward.Unit end
+		local flatRight = Vector3.new(-flatForward.Z, 0, flatForward.X)
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then direction += flatForward end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then direction -= flatForward end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then direction += flatRight end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then direction -= flatRight end
 		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
 		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
 		if direction.Magnitude > 1 then direction = direction.Unit end
 		local boost = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 1.5 or 1
-		velocity.Velocity = direction * fly.speed * boost
+		velocity.VectorVelocity = direction * fly.speed * boost
 
-		local look = camera.CFrame.LookVector
-		local flatLook = Vector3.new(look.X, 0, look.Z)
-		if flatLook.Magnitude > 0.001 then
-			gyro.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook.Unit)
+		if flatForward.Magnitude > 0.001 then
+			orientation.CFrame = CFrame.lookAt(root.Position, root.Position + flatForward)
 		end
 	end)
 end
@@ -120,7 +137,7 @@ local function restoreEggMotion()
 	eggMotionHumanoid = nil
 end
 
-local function slideToCherryBlossomEgg()
+local function slideToEggInZone(zoneName)
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
 	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
 
@@ -134,7 +151,7 @@ local function slideToCherryBlossomEgg()
 	for _, candidate in ipairs(activeEggs:GetChildren()) do
 		if candidate:IsA("Model")
 			and string.match(candidate.Name, "^EGG_%d+$")
-			and candidate:GetAttribute("Zone") == "Cherry Blossom" then
+			and candidate:GetAttribute("Zone") == zoneName then
 			local distance = (candidate:GetPivot().Position - root.Position).Magnitude
 			if distance < nearestDistance then
 				nearestDistance = distance
@@ -142,7 +159,7 @@ local function slideToCherryBlossomEgg()
 			end
 		end
 	end
-	if not targetEgg then return false, "No Cherry Blossom egg found in ActiveEggs" end
+	if not targetEgg then return false, "No " .. zoneName .. " egg found in ActiveEggs" end
 
 	if eggTween then
 		local previousTween = eggTween
@@ -231,31 +248,49 @@ local featuresByPlaceId = {
 				},
 			},
 			{
-				id = "world",
-				icon = "◇",
-				title = "World",
-				description = "Put this game's world controls on a page",
-				actions = {},
-			},
 			{
 				id = "eggs",
 				icon = "◎",
 				title = "Eggs",
-				description = "Find and move to a Cherry Blossom egg",
-				actions = {
-					{
-						id = "cherry_blossom_egg",
-						title = "Go to Cherry Blossom egg",
-						description = "Lifts 2 studs, then slides to the nearest matching egg",
-						kind = "button",
-						buttonText = "Go",
-						run = slideToCherryBlossomEgg,
-					},
-				},
+				description = "Find the nearest egg in a selected zone",
+				actions = {},
 			},
 		},
 	},
 }
+
+local eggZones = {
+	{ id = "egg_grassland", title = "Grassland", color = Color3.fromRGB(87, 176, 102) },
+	{ id = "egg_forest", title = "Forest", color = Color3.fromRGB(42, 125, 82) },
+	{ id = "egg_desert", title = "Desert", color = Color3.fromRGB(206, 157, 75) },
+	{ id = "egg_jungle", title = "Jungle", color = Color3.fromRGB(26, 147, 111) },
+	{ id = "egg_artic", title = "Artic", color = Color3.fromRGB(104, 177, 219) },
+	{ id = "egg_deep_ocean", title = "Deep Ocean", color = Color3.fromRGB(47, 101, 190) },
+	{ id = "egg_dino_valley", title = "Dino Valley", color = Color3.fromRGB(158, 120, 76) },
+	{ id = "egg_volcano", title = "Volcano", color = Color3.fromRGB(220, 83, 61) },
+	{ id = "egg_cosmic_realm", title = "Cosmic Realm", color = Color3.fromRGB(146, 92, 214) },
+	{ id = "egg_bamboo_forest", title = "Bamboo Forest", color = Color3.fromRGB(111, 164, 74) },
+	{ id = "egg_cherry_blossom", title = "Cherry Blossom", color = Color3.fromRGB(222, 117, 166) },
+}
+
+local actionColorsByName = {}
+for _, zone in ipairs(eggZones) do
+	local selectedZone = zone.title
+	actionColorsByName[zone.id] = zone.color
+	local actions = featuresByPlaceId["120227620536802"].Pages[2].actions
+	table.insert(actions, {
+		id = zone.id,
+		title = "Go to " .. zone.title .. " egg",
+		description = "Lifts 2 studs, then slides to the nearest matching egg",
+		kind = "button",
+		buttonText = "Go",
+		run = function() return slideToEggInZone(selectedZone) end,
+	})
+end
+actionColorsByName.fly = Color3.fromRGB(116, 105, 255)
+actionColorsByName.fly_speed = Color3.fromRGB(72, 82, 105)
+actionColorsByName.player = Color3.fromRGB(116, 105, 255)
+actionColorsByName.eggs = Color3.fromRGB(222, 117, 166)
 
 local feature = featuresByPlaceId[tostring(game.PlaceId)] or {
 	Title = "Universal Admin Preview",
@@ -448,7 +483,7 @@ local contentLayout = Instance.new("UIListLayout")
 contentLayout.Padding = UDim.new(0, 10)
 contentLayout.Parent = content
 
-local status = label(body, "RightShift  ·  Toggle panel", 11, theme.muted)
+local status = label(body, "Click game view for controls  ·  RightShift hides panel", 11, theme.muted)
 status.Position = UDim2.new(0, 24, 1, -24)
 status.Size = UDim2.new(1, -48, 0, 16)
 
@@ -460,7 +495,7 @@ local function setStatus(message, success)
 	status.TextColor3 = success and theme.good or theme.muted
 	task.delay(2.5, function()
 		if status.Parent then
-			status.Text = "RightShift  ·  Toggle panel"
+			status.Text = "Click game view for controls  ·  RightShift hides panel"
 			status.TextColor3 = theme.muted
 		end
 	end)
@@ -477,7 +512,7 @@ local function renderPage(page)
 	pageTitle.Text = page.title or "Actions"
 	pageSubtitle.Text = page.description or "Available actions for this section"
 	for navPage, button in pairs(navButtons) do
-		button.BackgroundColor3 = navPage == page and theme.card or theme.surface
+		button.BackgroundColor3 = navPage == page and (actionColorsByName[page.id] or theme.card) or theme.surface
 		button.TextColor3 = navPage == page and theme.text or theme.muted
 	end
 	clearContent()
@@ -491,6 +526,7 @@ local function renderPage(page)
 			card.BackgroundColor3 = theme.card
 			card.Parent = content
 			round(card, 10)
+			stroke(card, actionColorsByName[action.id], 0.45)
 
 			local titleText = label(card, action.title or "Untitled action", 14, theme.text, Enum.Font.GothamSemibold)
 			titleText.Position = UDim2.fromOffset(15, 12)
@@ -502,14 +538,14 @@ local function renderPage(page)
 
 			local isNumber = action.kind == "number"
 			local control = Instance.new(isNumber and "TextBox" or "TextButton")
-			control.Name = "ActionControl"
+			control.Name = action.id or "ActionControl"
 			control.AnchorPoint = Vector2.new(1, 0.5)
 			control.Position = UDim2.new(1, -14, 0.5, 0)
 			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or (isNumber and 82 or 100), 32)
 			control.Font = Enum.Font.GothamSemibold
 			control.TextSize = 12
 			control.TextColor3 = theme.text
-			control.BackgroundColor3 = theme.accent
+			control.BackgroundColor3 = actionColorsByName[action.id] or theme.accent
 			control.Parent = card
 			round(control, 8)
 
@@ -564,7 +600,8 @@ local function renderPage(page)
 				end)
 			else
 				control.Activated:Connect(function()
-					local value = action.kind == "toggle" and not enabled or nil
+			local value
+			if action.kind == "toggle" then value = not enabled end
 					runAction(value)
 				end)
 			end

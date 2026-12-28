@@ -14,8 +14,10 @@ held, the velocity controller holds the character in place.
 
 For place ID `120227620536802`, the **Eggs** page checks direct child models in
 `workspace.ActiveEggs` named `EGG_<digits>` for the `Zone` attribute equal to
-`Cherry Blossom`. The button selects the nearest match, raises the local
-character 2 studs, and tweens it to 2 studs above the model pivot.
+one of these zones: Grassland, Forest, Desert, Jungle, Artic, Deep Ocean, Dino
+Valley, Volcano, Cosmic Realm, Bamboo Forest, or Cherry Blossom. Each zone has
+its own named button color. A button selects the nearest match, raises the
+local character 2 studs, and tweens it to 2 studs above the model pivot.
 
 The feature/page data is at the top of the same file, so the whole preview is
 one pasteable script. Add pages and actions to `featuresByPlaceId` for the game
