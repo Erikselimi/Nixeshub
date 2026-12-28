@@ -277,7 +277,8 @@ eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
 end)
 
 local function normalizeZone(value)
-	return string.lower(string.gsub(tostring(value or ""), "%s+", ""))
+	local compact = string.gsub(tostring(value or ""), "%s+", "")
+	return string.lower(compact)
 end
 
 local function slideToEggInZone(zoneName)
@@ -525,7 +526,7 @@ local window = Instance.new("Frame")
 window.Name = "Window"
 window.AnchorPoint = Vector2.new(0.5, 0.5)
 window.Position = UDim2.fromScale(0.5, 0.5)
-window.Size = UDim2.new(0.82, 0, 0.78, 0)
+window.Size = UDim2.new(0.72, 0, 0.70, 0)
 window.BackgroundColor3 = theme.background
 window.Visible = true
 window.Parent = gui
@@ -533,8 +534,8 @@ round(window, 14)
 stroke(window, theme.line)
 
 local sizeLimit = Instance.new("UISizeConstraint")
-sizeLimit.MinSize = Vector2.new(680, 440)
-sizeLimit.MaxSize = Vector2.new(1120, 760)
+sizeLimit.MinSize = Vector2.new(620, 390)
+sizeLimit.MaxSize = Vector2.new(980, 680)
 sizeLimit.Parent = window
 
 local sidebar = Instance.new("Frame")
@@ -674,7 +675,7 @@ local function renderPage(page)
 			round(card, 10)
 			stroke(card, actionColorsByName[action.id], 0.45)
 
-			local titleText = label(card, action.title or "Untitled action", 14, theme.text, Enum.Font.GothamSemibold)
+			local titleText = label(card, action.title or "Untitled action", 14, theme.text, Enum.Font.GothamMedium)
 			titleText.Position = UDim2.fromOffset(15, 12)
 			titleText.Size = UDim2.new(1, -145, 0, 22)
 			local description = label(card, action.description or "", 11, theme.muted)
@@ -688,7 +689,7 @@ local function renderPage(page)
 			control.AnchorPoint = Vector2.new(1, 0.5)
 			control.Position = UDim2.new(1, -14, 0.5, 0)
 			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or (isNumber and 82 or 100), 32)
-			control.Font = Enum.Font.GothamSemibold
+			control.Font = Enum.Font.GothamMedium
 			control.TextSize = 12
 			control.TextColor3 = theme.text
 			control.BackgroundColor3 = actionColorsByName[action.id] or theme.accent
