@@ -248,7 +248,6 @@ local featuresByPlaceId = {
 				},
 			},
 			{
-			{
 				id = "eggs",
 				icon = "◎",
 				title = "Eggs",
@@ -567,8 +566,7 @@ local function renderPage(page)
 			end
 
 			local function runAction(value)
-				local nextValue
-				if action.kind == "toggle" then nextValue = value end
+				local nextValue = value
 				local ok, result, message = pcall(action.run or function() return true end, nextValue)
 				if not ok or result == false then
 					setStatus((not ok and tostring(result)) or message or "Action failed", false)
@@ -600,8 +598,8 @@ local function renderPage(page)
 				end)
 			else
 				control.Activated:Connect(function()
-			local value
-			if action.kind == "toggle" then value = not enabled end
+					local value
+					if action.kind == "toggle" then value = not enabled end
 					runAction(value)
 				end)
 			end
