@@ -46,6 +46,8 @@ local function startFlight()
 	local character = player.Character or player.CharacterAdded:Wait()
 	local root = character:WaitForChild("HumanoidRootPart")
 	local humanoid = character:WaitForChild("Humanoid")
+	if fly.enabled and fly.root == root and fly.step then return end
+	if fly.enabled then stopFlight() end
 	if fly.step then fly.step:Disconnect(); fly.step = nil end
 	if fly.linearVelocity then fly.linearVelocity:Destroy() end
 	if fly.alignOrientation then fly.alignOrientation:Destroy() end
@@ -94,12 +96,14 @@ local function startFlight()
 		local flatForward = Vector3.new(look.X, 0, look.Z)
 		if flatForward.Magnitude > 0.001 then flatForward = flatForward.Unit end
 		local flatRight = Vector3.new(-flatForward.Z, 0, flatForward.X)
-		if UserInputService:IsKeyDown(Enum.KeyCode.W) then direction += flatForward end
-		if UserInputService:IsKeyDown(Enum.KeyCode.S) then direction -= flatForward end
-		if UserInputService:IsKeyDown(Enum.KeyCode.D) then direction += flatRight end
-		if UserInputService:IsKeyDown(Enum.KeyCode.A) then direction -= flatRight end
-		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
-		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
+		if not UserInputService:GetFocusedTextBox() then
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then direction += flatForward end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then direction -= flatForward end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then direction += flatRight end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then direction -= flatRight end
+			if UserInputService:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
+			if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
+		end
 		if direction.Magnitude > 1 then direction = direction.Unit end
 		local boost = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 1.5 or 1
 		velocity.VectorVelocity = direction * fly.speed * boost
@@ -119,10 +123,8 @@ local function setFlightEnabled(enabled)
 	return true, enabled and "Flight enabled" or "Flight disabled"
 end
 
-player.CharacterAdded:Connect(function()
-	if fly.enabled then
-		task.defer(startFlight)
-	end
+player.CharacterRemoving:Connect(function(character)
+	if fly.root and fly.root:IsDescendantOf(character) then stopFlight() end
 end)
 
 local eggTween
@@ -134,8 +136,10 @@ local eggOldRootAnchored
 local pendingPickupEggId
 local pickupAttemptToken = 0
 local pickupTransparency = {}
+local transparencyConnection
 local pickupCollision = {}
 local noclipActive = false
+local noclipConnection
 local selectedEggZone
 local autoFarmEnabled = false
 local autoFarmToken = 0
@@ -144,6 +148,8 @@ local slideToEggInZone
 
 local function setPickupTransparency(character, isTransparent)
 	if isTransparent then
+		if not character then return end
+		if transparencyConnection then transparencyConnection:Disconnect(); transparencyConnection = nil end
 		for instance, oldValue in pairs(pickupTransparency) do
 			if instance.Parent then
 				if instance:IsA("BasePart") then
@@ -154,7 +160,7 @@ local function setPickupTransparency(character, isTransparent)
 			end
 		end
 		table.clear(pickupTransparency)
-		for _, instance in ipairs(character:GetDescendants()) do
+		local function hide(instance)
 			if instance:IsA("BasePart") then
 				pickupTransparency[instance] = instance.LocalTransparencyModifier
 				instance.LocalTransparencyModifier = 1
@@ -163,8 +169,11 @@ local function setPickupTransparency(character, isTransparent)
 				instance.Transparency = 1
 			end
 		end
+		for _, instance in ipairs(character:GetDescendants()) do hide(instance) end
+		transparencyConnection = character.DescendantAdded:Connect(hide)
 		return
 	end
+	if transparencyConnection then transparencyConnection:Disconnect(); transparencyConnection = nil end
 
 	for instance, oldValue in pairs(pickupTransparency) do
 		if instance.Parent then
@@ -180,16 +189,19 @@ end
 
 local function setPickupNoclip(character, enabled)
 	if enabled then
-		if noclipActive then return end
+		if noclipActive or not character then return end
 		noclipActive = true
-		for _, instance in ipairs(character:GetDescendants()) do
+		local function disableCollision(instance)
 			if instance:IsA("BasePart") then
 				pickupCollision[instance] = instance.CanCollide
 				instance.CanCollide = false
 			end
 		end
+		for _, instance in ipairs(character:GetDescendants()) do disableCollision(instance) end
+		noclipConnection = character.DescendantAdded:Connect(disableCollision)
 		return
 	end
+	if noclipConnection then noclipConnection:Disconnect(); noclipConnection = nil end
 	for instance, oldValue in pairs(pickupCollision) do
 		if instance.Parent then instance.CanCollide = oldValue end
 	end
@@ -248,6 +260,10 @@ local function activateEggStealPrompt(targetEgg)
 		prompt:InputHoldEnd()
 	end)
 	if not ok then
+		pendingPickupEggId = nil
+		pickupAttemptToken += 1
+		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		warn("UniversalAdmin: couldn't activate StealPrompt:", message)
 	end
 end
@@ -256,7 +272,7 @@ local function slideBackToGrassPart()
 	local map = workspace:FindFirstChild("Map")
 	local grass = map and map:FindFirstChild("Grass")
 	local model = grass and grass:FindFirstChild("Model")
-	local destination = model and model:GetChildren()[3]
+	local destination = model and (model:FindFirstChild("ReturnPoint") or model:GetChildren()[3])
 	if not destination then
 		warn("UniversalAdmin: workspace.Map.Grass.Model child 3 was not found")
 		setPickupTransparency(player.Character, false)
@@ -330,15 +346,20 @@ local function slideBackToGrassPart()
 	tween:Play()
 end
 
-local remotes = ReplicatedStorage:WaitForChild("Remotes")
-local eggRemotes = remotes:WaitForChild("Eggs")
-local eggPickedUpEvent = eggRemotes:WaitForChild("EggPickedUp")
-eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
-	if not pendingPickupEggId or tostring(eggId) ~= pendingPickupEggId then return end
-	if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then return end
-	pendingPickupEggId = nil
-	task.spawn(slideBackToGrassPart)
-end)
+local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+local eggRemotes = remotes and remotes:FindFirstChild("Eggs")
+local eggPickedUpEvent = eggRemotes and eggRemotes:FindFirstChild("EggPickedUp")
+if eggPickedUpEvent and eggPickedUpEvent:IsA("RemoteEvent") then
+	eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
+		if not pendingPickupEggId or tostring(eggId) ~= pendingPickupEggId then return end
+		if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then return end
+		pendingPickupEggId = nil
+		pickupAttemptToken += 1
+		task.spawn(slideBackToGrassPart)
+	end)
+else
+	warn("UniversalAdmin: optional EggPickedUp RemoteEvent is unavailable; return confirmation is disabled")
+end
 
 local function normalizeZone(value)
 	local compact = string.gsub(string.lower(tostring(value or "")), "[^%w]", "")
@@ -379,6 +400,7 @@ slideToEggInZone = function(zoneName)
 		return false, "No " .. zoneName .. " egg found in ActiveEggs." .. detail
 	end
 	pendingPickupEggId = nil
+	pickupAttemptToken += 1
 
 	if eggTween then
 		local previousTween = eggTween
@@ -436,10 +458,14 @@ runAutofarmCycle = function(token)
 end
 
 local function setAutofarmEnabled(enabled)
+	if enabled and not eggPickedUpEvent then
+		return false, "Autofarm needs the EggPickedUp RemoteEvent"
+	end
 	autoFarmEnabled = enabled == true
 	autoFarmToken += 1
 	if not autoFarmEnabled then
 		pendingPickupEggId = nil
+		pickupAttemptToken += 1
 		if eggTween then
 			local previousTween = eggTween
 			eggTween = nil
@@ -677,13 +703,13 @@ round(window, 14)
 stroke(window, theme.line)
 
 local sizeLimit = Instance.new("UISizeConstraint")
-sizeLimit.MinSize = Vector2.new(620, 390)
+sizeLimit.MinSize = Vector2.new(480, 320)
 sizeLimit.MaxSize = Vector2.new(980, 680)
 sizeLimit.Parent = window
 
 local sidebar = Instance.new("Frame")
 sidebar.Name = "Sidebar"
-sidebar.Size = UDim2.new(0, 205, 1, 0)
+sidebar.Size = UDim2.new(0, 180, 1, 0)
 sidebar.BackgroundColor3 = theme.surface
 sidebar.BorderSizePixel = 0
 sidebar.Parent = window
@@ -722,8 +748,8 @@ navLayout.Parent = nav
 
 local body = Instance.new("Frame")
 body.Name = "Content"
-body.Position = UDim2.new(0, 205, 0, 0)
-body.Size = UDim2.new(1, -205, 1, 0)
+body.Position = UDim2.new(0, 180, 0, 0)
+body.Size = UDim2.new(1, -180, 1, 0)
 body.BackgroundTransparency = 1
 body.Parent = window
 
@@ -779,12 +805,16 @@ status.Size = UDim2.new(1, -48, 0, 16)
 
 local selectedPage
 local navButtons = {}
+local statusToken = 0
+local openDropdownMenu
 
 local function setStatus(message, success)
+	statusToken += 1
+	local thisToken = statusToken
 	status.Text = message
 	status.TextColor3 = success and theme.good or theme.muted
 	task.delay(2.5, function()
-		if status.Parent then
+		if status.Parent and statusToken == thisToken then
 			status.Text = "Click game view for controls  ·  RightShift hides panel"
 			status.TextColor3 = theme.muted
 		end
@@ -892,10 +922,17 @@ local function renderPage(page)
 				local menuLayout = Instance.new("UIListLayout")
 				menuLayout.Padding = UDim.new(0, 2)
 				menuLayout.Parent = menu
-				control.Destroying:Connect(function() menu:Destroy() end)
+				control.Destroying:Connect(function()
+					if openDropdownMenu == menu then openDropdownMenu = nil end
+					menu:Destroy()
+				end)
 				control.Activated:Connect(function()
+					if openDropdownMenu and openDropdownMenu ~= menu then
+						openDropdownMenu.Visible = false
+					end
 					if menu.Visible then
 						menu.Visible = false
+						openDropdownMenu = nil
 						return
 					end
 					local camera = workspace.CurrentCamera
@@ -907,6 +944,7 @@ local function renderPage(page)
 					end
 					menu.Position = UDim2.fromOffset(x, math.max(0, y))
 					menu.Visible = true
+					openDropdownMenu = menu
 				end)
 				for _, option in ipairs(options) do
 					local optionButton = Instance.new("TextButton")
@@ -925,6 +963,7 @@ local function renderPage(page)
 						action.value = option
 						control.Text = tostring(option) .. "  ▾"
 						menu.Visible = false
+						openDropdownMenu = nil
 						if action.onSelect then action.onSelect(option) end
 					end)
 				end
@@ -972,8 +1011,13 @@ for _, page in ipairs(feature.Pages or {}) do
 	button.Activated:Connect(function() renderPage(page) end)
 end
 
+local searchToken = 0
 search:GetPropertyChangedSignal("Text"):Connect(function()
-	if selectedPage then renderPage(selectedPage) end
+	searchToken += 1
+	local thisToken = searchToken
+	task.delay(0.12, function()
+		if thisToken == searchToken and selectedPage then renderPage(selectedPage) end
+	end)
 end)
 
 if feature.Pages and feature.Pages[1] then
