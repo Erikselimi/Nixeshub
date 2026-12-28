@@ -127,10 +127,14 @@ end)
 
 local eggTween
 local eggMotionHumanoid
+local eggMotionRoot
 local eggOldPlatformStand
 local eggOldAutoRotate
+local eggOldRootAnchored
 local pendingPickupEggId
 local pickupTransparency = {}
+local pickupCollision = {}
+local noclipActive = false
 local selectedEggZone
 local autoFarmEnabled = false
 local autoFarmToken = 0
@@ -173,11 +177,34 @@ local function setPickupTransparency(character, isTransparent)
 	table.clear(pickupTransparency)
 end
 
+local function setPickupNoclip(character, enabled)
+	if enabled then
+		if noclipActive then return end
+		noclipActive = true
+		for _, instance in ipairs(character:GetDescendants()) do
+			if instance:IsA("BasePart") then
+				pickupCollision[instance] = instance.CanCollide
+				instance.CanCollide = false
+			end
+		end
+		return
+	end
+	for instance, oldValue in pairs(pickupCollision) do
+		if instance.Parent then instance.CanCollide = oldValue end
+	end
+	table.clear(pickupCollision)
+	noclipActive = false
+end
+
 local function restoreEggMotion()
+	if eggMotionRoot and eggMotionRoot.Parent then
+		eggMotionRoot.Anchored = eggOldRootAnchored
+	end
 	if eggMotionHumanoid and eggMotionHumanoid.Parent then
 		eggMotionHumanoid.PlatformStand = eggOldPlatformStand
 		eggMotionHumanoid.AutoRotate = eggOldAutoRotate
 	end
+	eggMotionRoot = nil
 	eggMotionHumanoid = nil
 end
 
@@ -188,6 +215,8 @@ local function activateEggStealPrompt(targetEgg)
 	local prompt = promptOrigin and promptOrigin:FindFirstChild("StealPrompt")
 	if not prompt or not prompt:IsA("ProximityPrompt") then
 		warn("UniversalAdmin: StealPrompt was not found under", targetEgg:GetFullName())
+		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		return
 	end
 
@@ -198,6 +227,7 @@ local function activateEggStealPrompt(targetEgg)
 		if pendingPickupEggId == targetEgg.Name then
 			pendingPickupEggId = nil
 			setPickupTransparency(player.Character, false)
+			setPickupNoclip(player.Character, false)
 			local token = autoFarmToken
 			if autoFarmEnabled then
 				task.delay(1, function()
@@ -227,6 +257,7 @@ local function slideBackToGrassPart()
 	if not destination then
 		warn("UniversalAdmin: workspace.Map.Grass.Model child 3 was not found")
 		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		return
 	end
 
@@ -240,6 +271,7 @@ local function slideBackToGrassPart()
 	else
 		warn("UniversalAdmin: Grass Model child 3 is not a part, model, or attachment")
 		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		return
 	end
 
@@ -248,6 +280,7 @@ local function slideBackToGrassPart()
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not root or not humanoid then
 		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		return
 	end
 
@@ -256,8 +289,10 @@ local function slideBackToGrassPart()
 	local duration = math.max((targetPosition - root.Position).Magnitude / 70, 0.03)
 	local oldPlatformStand = humanoid.PlatformStand
 	local oldAutoRotate = humanoid.AutoRotate
+	local oldRootAnchored = root.Anchored
 	humanoid.PlatformStand = true
 	humanoid.AutoRotate = false
+	root.Anchored = true
 
 	local tween = TweenService:Create(
 		root,
@@ -268,6 +303,7 @@ local function slideBackToGrassPart()
 		if root.Parent then
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
+			root.Anchored = oldRootAnchored
 		end
 		if humanoid.Parent then
 			humanoid.PlatformStand = oldPlatformStand
@@ -278,6 +314,7 @@ local function slideBackToGrassPart()
 			warn("UniversalAdmin: return slide did not complete")
 		end
 		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		if playbackState == Enum.PlaybackState.Completed and autoFarmEnabled then
 			local token = autoFarmToken
 			task.delay(0.6, function()
@@ -301,8 +338,9 @@ eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
 end)
 
 local function normalizeZone(value)
-	local compact = string.gsub(tostring(value or ""), "%s+", "")
-	return string.lower(compact)
+	local compact = string.gsub(string.lower(tostring(value or "")), "[^%w]", "")
+	if compact == "arctic" then return "artic" end
+	return compact
 end
 
 slideToEggInZone = function(zoneName)
@@ -316,18 +354,27 @@ slideToEggInZone = function(zoneName)
 
 	local targetEgg
 	local nearestDistance = math.huge
+	local seenZones = {}
 	for _, candidate in ipairs(activeEggs:GetChildren()) do
-		if candidate:IsA("Model")
-			and string.match(candidate.Name, "^EGG_%d+$")
-			and normalizeZone(candidate:GetAttribute("Zone")) == normalizeZone(zoneName) then
-			local distance = (candidate:GetPivot().Position - root.Position).Magnitude
-			if distance < nearestDistance then
-				nearestDistance = distance
-				targetEgg = candidate
+		if candidate:IsA("Model") and string.match(candidate.Name, "^EGG_%d+$") then
+			local zoneAttribute = candidate:GetAttribute("Zone")
+			if zoneAttribute ~= nil then seenZones[tostring(zoneAttribute)] = true end
+			if normalizeZone(zoneAttribute) == normalizeZone(zoneName) then
+				local distance = (candidate:GetPivot().Position - root.Position).Magnitude
+				if distance < nearestDistance then
+					nearestDistance = distance
+					targetEgg = candidate
+				end
 			end
 		end
 	end
-	if not targetEgg then return false, "No " .. zoneName .. " egg found in ActiveEggs" end
+	if not targetEgg then
+		local zoneNames = {}
+		for name in pairs(seenZones) do table.insert(zoneNames, name) end
+		table.sort(zoneNames)
+		local detail = #zoneNames > 0 and (" Zones seen: " .. table.concat(zoneNames, ", ")) or " No Zone attributes found."
+		return false, "No " .. zoneName .. " egg found in ActiveEggs." .. detail
+	end
 	pendingPickupEggId = nil
 
 	if eggTween then
@@ -337,12 +384,16 @@ slideToEggInZone = function(zoneName)
 		restoreEggMotion()
 	end
 	if fly.enabled then stopFlight() end
+	setPickupNoclip(character, true)
 
 	eggMotionHumanoid = humanoid
+	eggMotionRoot = root
 	eggOldPlatformStand = humanoid.PlatformStand
 	eggOldAutoRotate = humanoid.AutoRotate
+	eggOldRootAnchored = root.Anchored
 	humanoid.PlatformStand = true
 	humanoid.AutoRotate = false
+	root.Anchored = true
 	local raisedCFrame = root.CFrame + Vector3.new(0, 2, 0)
 	root.CFrame = raisedCFrame
 
@@ -393,6 +444,7 @@ local function setAutofarmEnabled(enabled)
 			restoreEggMotion()
 		end
 		setPickupTransparency(player.Character, false)
+		setPickupNoclip(player.Character, false)
 		return true, "Autofarm stopped"
 	end
 	local token = autoFarmToken
