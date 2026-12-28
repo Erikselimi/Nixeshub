@@ -147,6 +147,21 @@ local savedReturnCFrame
 local runAutofarmCycle
 local slideToEggInZone
 
+local function logCharacterTransparency(character, stage)
+	if not character then
+		print("[EggDebug] transparency", stage, "character missing")
+		return
+	end
+	print("[EggDebug] transparency", stage, character:GetFullName())
+	for _, instance in ipairs(character:GetDescendants()) do
+		if instance:IsA("BasePart") then
+			print("[EggDebug] part", instance:GetFullName(), "LocalTransparencyModifier", instance.LocalTransparencyModifier)
+		elseif instance:IsA("Decal") or instance:IsA("Texture") then
+			print("[EggDebug] visual", instance:GetFullName(), "Transparency", instance.Transparency)
+		end
+	end
+end
+
 local function setPickupTransparency(character, isTransparent)
 	if isTransparent then
 		if not character then return end
@@ -233,16 +248,26 @@ local function activateEggStealPrompt(targetEgg)
 		setPickupNoclip(player.Character, false)
 		return
 	end
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local promptPart = prompt.Parent and prompt.Parent:IsA("BasePart") and prompt.Parent or nil
+	local promptDistance = root and promptPart and (root.Position - promptPart.Position).Magnitude or nil
+	print("[EggDebug] before prompt", targetEgg.Name, prompt:GetFullName(), "Enabled", prompt.Enabled, "HoldDuration", prompt.HoldDuration, "MaxActivationDistance", prompt.MaxActivationDistance, "Distance", promptDistance)
 
 	pendingPickupEggId = targetEgg.Name
 	pickupAttemptToken += 1
 	local attemptToken = pickupAttemptToken
 	local character = player.Character
-	if character then setPickupTransparency(character, true) end
+	if character then
+		logCharacterTransparency(character, "before hide")
+		setPickupTransparency(character, true)
+		logCharacterTransparency(character, "after hide")
+	end
 	task.delay(8, function()
 		if pendingPickupEggId == targetEgg.Name and pickupAttemptToken == attemptToken then
+			print("[EggDebug] pickup confirmation timed out", targetEgg.Name)
 			pendingPickupEggId = nil
 			setPickupTransparency(player.Character, false)
+			logCharacterTransparency(player.Character, "after pickup timeout restore")
 			setPickupNoclip(player.Character, false)
 			local token = autoFarmToken
 			if autoFarmEnabled then
@@ -260,10 +285,12 @@ local function activateEggStealPrompt(targetEgg)
 		task.wait(0.03)
 		prompt:InputHoldEnd()
 	end)
+	print("[EggDebug] prompt call", targetEgg.Name, "pcall succeeded", ok, "result", tostring(message), "HoldDuration after", tostring(prompt.HoldDuration))
 	if not ok then
 		pendingPickupEggId = nil
 		pickupAttemptToken += 1
 		setPickupTransparency(player.Character, false)
+		logCharacterTransparency(player.Character, "after prompt error restore")
 		setPickupNoclip(player.Character, false)
 		warn("UniversalAdmin: couldn't activate StealPrompt:", message)
 	end
@@ -302,6 +329,7 @@ local function slideBackToStartPosition()
 		{ CFrame = targetCFrame }
 	)
 	tween.Completed:Connect(function(playbackState)
+		print("[EggDebug] return tween completed", tostring(playbackState), "egg", tostring(pendingPickupEggId))
 		if root.Parent then
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
@@ -316,6 +344,7 @@ local function slideBackToStartPosition()
 			warn("UniversalAdmin: return slide did not complete")
 		end
 		setPickupTransparency(player.Character, false)
+		logCharacterTransparency(player.Character, "after return restore")
 		setPickupNoclip(player.Character, false)
 		if playbackState == Enum.PlaybackState.Completed and autoFarmEnabled then
 			local token = autoFarmToken
@@ -336,8 +365,16 @@ local eggRemotes = remotes and remotes:FindFirstChild("Eggs")
 local eggPickedUpEvent = eggRemotes and eggRemotes:FindFirstChild("EggPickedUp")
 if eggPickedUpEvent and eggPickedUpEvent:IsA("RemoteEvent") then
 	eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
-		if not pendingPickupEggId or tostring(eggId) ~= pendingPickupEggId then return end
-		if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then return end
+		print("[EggDebug] EggPickedUp received", "eggId", tostring(eggId), "pickerUserId", tostring(pickerUserId), "expected", tostring(pendingPickupEggId), "localUserId", tostring(player.UserId))
+		if not pendingPickupEggId or tostring(eggId) ~= pendingPickupEggId then
+			print("[EggDebug] pickup event ignored: egg ID did not match")
+			return
+		end
+		if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then
+			print("[EggDebug] pickup event ignored: picker user ID did not match")
+			return
+		end
+		print("[EggDebug] pickup event matched; starting return")
 		pendingPickupEggId = nil
 		pickupAttemptToken += 1
 		task.spawn(slideBackToStartPosition)
