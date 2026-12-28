@@ -4,10 +4,107 @@
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 assert(player, "Run this from the Roblox Studio Client command context during Play mode.")
 local playerGui = player:WaitForChild("PlayerGui")
+
+local fly = {
+	enabled = false,
+	speed = 60,
+	velocity = nil,
+	gyro = nil,
+	root = nil,
+	humanoid = nil,
+	oldPlatformStand = false,
+	oldAutoRotate = true,
+	step = nil,
+}
+
+local function stopFlight()
+	fly.enabled = false
+	if fly.step then fly.step:Disconnect(); fly.step = nil end
+	if fly.velocity then fly.velocity:Destroy(); fly.velocity = nil end
+	if fly.gyro then fly.gyro:Destroy(); fly.gyro = nil end
+	if fly.humanoid and fly.humanoid.Parent then
+		fly.humanoid.PlatformStand = fly.oldPlatformStand
+		fly.humanoid.AutoRotate = fly.oldAutoRotate
+	end
+	fly.root = nil
+	fly.humanoid = nil
+end
+
+local function startFlight()
+	local character = player.Character or player.CharacterAdded:Wait()
+	local root = character:WaitForChild("HumanoidRootPart")
+	local humanoid = character:WaitForChild("Humanoid")
+	if fly.step then fly.step:Disconnect(); fly.step = nil end
+	if fly.velocity then fly.velocity:Destroy() end
+	if fly.gyro then fly.gyro:Destroy() end
+
+	fly.root = root
+	fly.humanoid = humanoid
+	fly.oldPlatformStand = humanoid.PlatformStand
+	fly.oldAutoRotate = humanoid.AutoRotate
+	humanoid.PlatformStand = true
+	humanoid.AutoRotate = false
+
+	local velocity = Instance.new("BodyVelocity")
+	velocity.Name = "LocalAdminFlyVelocity"
+	velocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+	velocity.P = 25000
+	velocity.Velocity = Vector3.zero
+	velocity.Parent = root
+	fly.velocity = velocity
+
+	local gyro = Instance.new("BodyGyro")
+	gyro.Name = "LocalAdminFlyGyro"
+	gyro.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+	gyro.P = 18000
+	gyro.D = 900
+	gyro.CFrame = root.CFrame
+	gyro.Parent = root
+	fly.gyro = gyro
+
+	fly.enabled = true
+	fly.step = RunService.RenderStepped:Connect(function()
+		if not fly.enabled or not root.Parent then return end
+		local camera = workspace.CurrentCamera
+		if not camera then return end
+		local direction = Vector3.zero
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
+		if direction.Magnitude > 1 then direction = direction.Unit end
+		local boost = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 1.5 or 1
+		velocity.Velocity = direction * fly.speed * boost
+
+		local look = camera.CFrame.LookVector
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		if flatLook.Magnitude > 0.001 then
+			gyro.CFrame = CFrame.lookAt(root.Position, root.Position + flatLook.Unit)
+		end
+	end)
+end
+
+local function setFlightEnabled(enabled)
+	if enabled then
+		startFlight()
+	else
+		stopFlight()
+	end
+	return true, enabled and "Flight enabled" or "Flight disabled"
+end
+
+player.CharacterAdded:Connect(function()
+	if fly.enabled then
+		task.defer(startFlight)
+	end
+end)
 
 -- Add place-specific pages under the matching place ID. This table is embedded
 -- so the entire prototype can be pasted and run as one client script.
@@ -21,6 +118,27 @@ local featuresByPlaceId = {
 				title = "Player",
 				description = "Reusable controls for player related features",
 				actions = {
+					{
+						id = "fly",
+						title = "Fly",
+						description = "WASD to move, Space up, Ctrl down, Shift boost",
+						kind = "toggle",
+						default = false,
+						run = setFlightEnabled,
+					},
+					{
+						id = "fly_speed",
+						title = "Fly speed",
+						description = "Enter a speed from 10 to 200",
+						kind = "number",
+						value = 60,
+						min = 10,
+						max = 200,
+						run = function(value)
+							fly.speed = value
+							return true, "Fly speed set to " .. tostring(value)
+						end,
+					},
 					{
 						id = "sample_toggle",
 						title = "Sample toggle",
@@ -82,7 +200,10 @@ local feature = featuresByPlaceId[tostring(game.PlaceId)] or {
 
 -- Remove an earlier copy when re-running the command-bar script.
 local oldGui = playerGui:FindFirstChild("UniversalAdminGui")
-if oldGui then oldGui:Destroy() end
+if oldGui then
+	stopFlight()
+	oldGui:Destroy()
+end
 
 local theme = {
 	background = Color3.fromRGB(17, 19, 25),
@@ -290,11 +411,12 @@ local function renderPage(page)
 			description.Size = UDim2.new(1, -145, 0, 22)
 			description.TextTruncate = Enum.TextTruncate.AtEnd
 
-			local control = Instance.new("TextButton")
+			local isNumber = action.kind == "number"
+			local control = Instance.new(isNumber and "TextBox" or "TextButton")
 			control.Name = "ActionControl"
 			control.AnchorPoint = Vector2.new(1, 0.5)
 			control.Position = UDim2.new(1, -14, 0.5, 0)
-			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or 100, 32)
+			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or (isNumber and 82 or 100), 32)
 			control.Font = Enum.Font.GothamSemibold
 			control.TextSize = 12
 			control.TextColor3 = theme.text
@@ -303,30 +425,60 @@ local function renderPage(page)
 			round(control, 8)
 
 			local enabled = action.default == true
+			local numberValue = action.value or action.min or 0
 			local function updateToggle()
 				control.Text = enabled and "ON" or "OFF"
 				control.BackgroundColor3 = enabled and theme.good or theme.line
 			end
 			if action.kind == "toggle" then
 				updateToggle()
+			elseif isNumber then
+				control.Text = tostring(numberValue)
+				control.PlaceholderText = "Value"
+				control.ClearTextOnFocus = false
+				control.BackgroundColor3 = theme.surface
 			else
 				control.Text = action.buttonText or "Run"
 			end
 
-			control.Activated:Connect(function()
-				local nextValue
-				if action.kind == "toggle" then nextValue = not enabled end
+			local function runAction(value)
+				local nextValue = value
 				local ok, result, message = pcall(action.run or function() return true end, nextValue)
 				if not ok or result == false then
 					setStatus((not ok and tostring(result)) or message or "Action failed", false)
-					return
+					return false
 				end
 				if action.kind == "toggle" then
 					enabled = nextValue
 					updateToggle()
 				end
 				setStatus(message or (action.title .. " complete"), true)
-			end)
+				return true
+			end
+
+			if isNumber then
+				control.FocusLost:Connect(function()
+					local value = tonumber(control.Text)
+					if not value then
+						control.Text = tostring(numberValue)
+						setStatus("Enter a number", false)
+						return
+					end
+					value = math.clamp(value, action.min or value, action.max or value)
+					if runAction(value) then
+						numberValue = value
+						control.Text = tostring(value)
+					else
+						control.Text = tostring(numberValue)
+					end
+				end)
+			else
+				control.Activated:Connect(function()
+					local value
+					if action.kind == "toggle" then value = not enabled end
+					runAction(value)
+				end)
+			end
 		end
 	end
 end
