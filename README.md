@@ -36,10 +36,10 @@ sliders. Number fields apply on focus lost and clamp to their configured range.
 
 ## Current place features
 
-- `93883679965128`: Player page with Fly and a typed Fly speed field from 1 to
-  5000.
-- `120227620536802`: existing player and egg preview features, including egg
-  attempt logs and configurable travel speeds.
+- `93883679965128.lua`: Player page with Fly and a typed Fly speed field from
+  1 to 5000.
+- `120227620536802.lua`: player and egg preview features, including egg attempt
+  logs and configurable travel speeds.
 
 The egg behavior remains a client-side test prototype. Pickup confirmation and
 gameplay authorization depend on the experience's server implementation.

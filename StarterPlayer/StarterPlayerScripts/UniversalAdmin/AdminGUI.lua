@@ -493,7 +493,7 @@ if eggPickedUpEvent and eggPickedUpEvent:IsA("RemoteEvent") then
 		pickupAttemptToken += 1
 		task.spawn(slideBackToStartPosition, operationId)
 	end)
-else
+elseif tostring(game.PlaceId) == "120227620536802" then
 	warn("UniversalAdmin: optional EggPickedUp RemoteEvent is unavailable; return confirmation is disabled")
 end
 
@@ -665,176 +665,13 @@ local function setAutofarmEnabled(enabled)
 	return true, "Autofarm started: " .. selectedEggZone
 end
 
--- Legacy feature data stays here while new places live in Features/<PlaceId>.lua.
-local featuresByPlaceId = {
-	["120227620536802"] = {
-		Title = "Game Feature Preview",
-		Pages = {
-			{
-				id = "player",
-				icon = "◉",
-				title = "Player",
-				description = "Reusable controls for player related features",
-				actions = {
-					{
-						id = "fly",
-						title = "Fly",
-						description = "WASD to move, Space up, Ctrl down, Shift boost",
-						kind = "toggle",
-						default = false,
-						run = setFlightEnabled,
-					},
-					{
-						id = "fly_speed",
-						title = "Fly speed",
-						description = "Enter a speed from 10 to 200",
-						kind = "number",
-						value = 60,
-						min = 10,
-						max = 200,
-						run = function(value)
-							fly.speed = value
-							return true, "Fly speed set to " .. tostring(value)
-						end,
-					},
-					{
-						id = "sample_toggle",
-						title = "Sample toggle",
-						description = "A reusable on or off control",
-						kind = "toggle",
-						default = false,
-						run = function(_enabled) return true, "Preview toggle changed" end,
-					},
-					{
-						id = "sample_action",
-						title = "Sample action",
-						description = "A reusable one click action button",
-						kind = "button",
-						buttonText = "Run",
-						run = function() return true, "Preview action ran" end,
-					},
-				},
-			},
-			{
-				id = "eggs",
-				icon = "◎",
-				title = "Eggs",
-				description = "Find the nearest egg in a selected zone",
-				actions = {},
-			},
-			{
-				id = "egg_logs",
-				icon = "LOG",
-				title = "Egg Logs",
-				description = "Pickup sends, farm attempts, confirmations, and failures",
-				actions = {},
-			},
-		},
-	},
+local featuresByPlaceId = {}
+local actionColorsByName = {
+	fly = Color3.fromRGB(116, 105, 255),
+	fly_speed = Color3.fromRGB(72, 82, 105),
+	player = Color3.fromRGB(116, 105, 255),
 }
-
-local eggZones = {
-	{ id = "egg_grassland", title = "Grassland", color = Color3.fromRGB(87, 176, 102) },
-	{ id = "egg_forest", title = "Forest", color = Color3.fromRGB(42, 125, 82) },
-	{ id = "egg_desert", title = "Desert", color = Color3.fromRGB(206, 157, 75) },
-	{ id = "egg_jungle", title = "Jungle", color = Color3.fromRGB(26, 147, 111) },
-	{ id = "egg_artic", title = "Artic", color = Color3.fromRGB(104, 177, 219) },
-	{ id = "egg_deep_ocean", title = "DeepOcean", zone = "Deep Ocean", color = Color3.fromRGB(47, 101, 190) },
-	{ id = "egg_dino_valley", title = "DinoValley", zone = "Dino Valley", color = Color3.fromRGB(158, 120, 76) },
-	{ id = "egg_volcano", title = "Volcano", color = Color3.fromRGB(220, 83, 61) },
-	{ id = "egg_cosmic_realm", title = "CosmicRealm", zone = "Cosmic Realm", color = Color3.fromRGB(146, 92, 214) },
-	{ id = "egg_bamboo_forest", title = "BambooForest", zone = "Bamboo Forest", color = Color3.fromRGB(111, 164, 74) },
-	{ id = "egg_cherry_blossom", title = "CherryBlossom", zone = "Cherry Blossom", color = Color3.fromRGB(222, 117, 166) },
-}
-
-local actionColorsByName = {}
 local zoneColorsByTitle = {}
-local zoneOptions = {}
-for _, zone in ipairs(eggZones) do
-	actionColorsByName[zone.id] = zone.color
-	zoneColorsByTitle[zone.title] = zone.color
-	table.insert(zoneOptions, zone.title)
-end
-actionColorsByName.fly = Color3.fromRGB(116, 105, 255)
-actionColorsByName.fly_speed = Color3.fromRGB(72, 82, 105)
-actionColorsByName.player = Color3.fromRGB(116, 105, 255)
-actionColorsByName.eggs = Color3.fromRGB(222, 117, 166)
-actionColorsByName.egg_logs = Color3.fromRGB(83, 159, 214)
-actionColorsByName.egg_area = Color3.fromRGB(63, 73, 94)
-actionColorsByName.egg_go = Color3.fromRGB(222, 117, 166)
-actionColorsByName.egg_speed = Color3.fromRGB(72, 82, 105)
-actionColorsByName.egg_return_speed = Color3.fromRGB(83, 159, 214)
-actionColorsByName.autofarm = Color3.fromRGB(99, 164, 115)
-
-selectedEggZone = eggZones[1].zone or eggZones[1].title
-local eggsActions = featuresByPlaceId["120227620536802"].Pages[2].actions
-table.insert(eggsActions, {
-	id = "egg_area",
-	title = "Farm area",
-	description = "Select which zone to search",
-	kind = "dropdown",
-	value = eggZones[1].title,
-	options = zoneOptions,
-	onSelect = function(label)
-		for _, zone in ipairs(eggZones) do
-			if zone.title == label then
-				selectedEggZone = zone.zone or zone.title
-				return
-			end
-		end
-	end,
-})
-table.insert(eggsActions, {
-	id = "egg_go",
-	title = "Go to selected area",
-	description = "Pickup, then return to fixed point -8, -18, -1506",
-	kind = "button",
-	buttonText = "Go",
-	run = function() return slideToEggInZone(selectedEggZone, "Go") end,
-})
-table.insert(eggsActions, {
-	id = "egg_speed",
-	title = "Travel speed",
-	description = "Outbound speed from 1 to 5000 studs per second",
-	kind = "number",
-	value = eggTravelSpeed,
-	min = 1,
-	max = 5000,
-	run = function(value)
-		eggTravelSpeed = value
-		return true, "Egg travel speed set to " .. tostring(value)
-	end,
-})
-table.insert(eggsActions, {
-	id = "egg_return_speed",
-	title = "Return speed",
-	description = "Return speed from 1 to 5000 studs per second",
-	kind = "number",
-	value = returnTravelSpeed,
-	min = 1,
-	max = 5000,
-	run = function(value)
-		returnTravelSpeed = value
-		return true, "Return speed set to " .. tostring(value)
-	end,
-})
-table.insert(eggsActions, {
-	id = "egg_diagnostics",
-	title = "Diagnose eggs",
-	description = "Print egg zones, positions, and prompt paths to Output",
-	kind = "button",
-	buttonText = "Scan",
-	run = diagnoseActiveEggs,
-})
-table.insert(eggsActions, {
-	id = "autofarm",
-	title = "Autofarm",
-	description = "Repeat pickup and return to fixed point -8, -18, -1506",
-	kind = "toggle",
-	default = false,
-	run = setAutofarmEnabled,
-})
-
 local feature
 local featureFolder = script.Parent:FindFirstChild("Features")
 local featureModule = featureFolder and featureFolder:FindFirstChild(tostring(game.PlaceId))
@@ -844,6 +681,21 @@ if featureModule and featureModule:IsA("ModuleScript") then
 		local built, result = pcall(featureBuilder, {
 			setFlightEnabled = setFlightEnabled,
 			setFlySpeed = setFlySpeed,
+			setEggTravelSpeed = function(speed)
+				eggTravelSpeed = math.clamp(speed, 1, 5000)
+				return true, "Egg travel speed set to " .. tostring(eggTravelSpeed)
+			end,
+			setReturnTravelSpeed = function(speed)
+				returnTravelSpeed = math.clamp(speed, 1, 5000)
+				return true, "Return speed set to " .. tostring(returnTravelSpeed)
+			end,
+			diagnoseActiveEggs = diagnoseActiveEggs,
+			slideToEggInZone = slideToEggInZone,
+			setAutofarmEnabled = setAutofarmEnabled,
+			setSelectedEggZone = function(zoneName)
+				selectedEggZone = zoneName
+				return true, "Farm area set to " .. tostring(zoneName)
+			end,
 		})
 		if built and type(result) == "table" then
 			feature = result
@@ -886,6 +738,13 @@ feature = feature or featuresByPlaceId[tostring(game.PlaceId)] or {
 		},
 	},
 }
+
+for actionId, color in pairs(feature.ActionColors or {}) do
+	actionColorsByName[actionId] = color
+end
+for zoneTitle, color in pairs(feature.ZoneColors or {}) do
+	zoneColorsByTitle[zoneTitle] = color
+end
 
 -- Remove an earlier copy when re-running the command-bar script.
 local oldGui = playerGui:FindFirstChild("UniversalAdminGui")
