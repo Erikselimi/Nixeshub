@@ -1,28 +1,45 @@
-# Universal Admin local UI prototype
+# Nixeshub
 
-For a quick client-only preview, copy all of
-`StarterPlayer/StarterPlayerScripts/UniversalAdmin/AdminGUI.lua` and run it in
-the Roblox Studio **client** command context while a test session is running.
-The script creates the panel in your local `PlayerGui`; it has no server code
-and gameplay controls run from the client during the test.
+Client-side Roblox UI prototype, synced from this repository into Studio with
+Rojo. The project does not download or execute code from GitHub at runtime.
 
-The panel has a sidebar, page descriptions, action search, reusable button and
-toggle cards, dragging, and a RightShift show/hide shortcut. Its local flight
-feature uses WASD to move, Space to rise, LeftCtrl to descend, and LeftShift
-for a speed boost. Edit **Fly speed** from 10 to 200. With no movement keys
-held, the velocity controller holds the character in place.
+## Studio setup
 
-For place ID `120227620536802`, the **Eggs** page checks direct child models in
-`workspace.ActiveEggs` named `EGG_<digits>` for the `Zone` attribute equal to
-one of these zones: Grassland, Forest, Desert, Jungle, Artic, Deep Ocean, Dino
-Valley, Volcano, Cosmic Realm, Bamboo Forest, or Cherry Blossom. The Eggs page
-has an area dropdown, a one-trip button, an egg diagnostics button, and an
-Autofarm toggle. It saves the character's starting CFrame, waits for a matching
-`EggPickedUp.OnClientEvent`, then slides back at 70 studs per second. Autofarm
-repeats from that same saved position. Zone matching ignores spaces and
-capitalization.
+1. Open a PowerShell terminal in this repository folder.
+2. Run `rojo serve`.
+3. Open the target Roblox Studio experience and select **Connect** in the Rojo
+   plugin. The Rojo CLI is already installed on the development machine; run
+   `rojo plugin install` if the Studio plugin needs to be installed again.
+4. Start a Play test. `Bootstrap.client.lua` loads the shared `AdminGUI` module
+   from `StarterPlayerScripts`.
 
-The feature/page data is at the top of the same file, so the whole preview is
-one pasteable script. Add pages and actions to `featuresByPlaceId` for the game
-you are testing. Later, the feature data can be moved back into separate place
-ID modules when you want the full project layout again.
+The Rojo project mapping is in `default.project.json`. All admin UI code is
+under `StarterPlayer/StarterPlayerScripts/UniversalAdmin`, so it stays on the
+client. GitHub is used for source control and review; it is not the live code
+loader.
+
+## Adding a place feature
+
+Add a ModuleScript source file named `<PlaceId>.lua` to
+`StarterPlayer/StarterPlayerScripts/UniversalAdmin/Features`. The module should
+return a function that accepts the API table and returns a feature definition
+with `Title` and `Pages`. The shared GUI chooses the module matching
+`game.PlaceId`.
+
+Available shared API callbacks currently include:
+
+- `setFlightEnabled(enabled)`
+- `setFlySpeed(speed)`
+
+The reusable UI supports buttons, toggles, dropdowns, number fields, and
+sliders. Number fields apply on focus lost and clamp to their configured range.
+
+## Current place features
+
+- `93883679965128`: Player page with Fly and a typed Fly speed field from 1 to
+  5000.
+- `120227620536802`: existing player and egg preview features, including egg
+  attempt logs and configurable travel speeds.
+
+The egg behavior remains a client-side test prototype. Pickup confirmation and
+gameplay authorization depend on the experience's server implementation.

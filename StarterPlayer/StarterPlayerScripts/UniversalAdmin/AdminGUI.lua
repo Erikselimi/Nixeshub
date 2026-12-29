@@ -6,7 +6,6 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 assert(player, "Run this from the Roblox Studio Client command context during Play mode.")
@@ -123,6 +122,11 @@ local function setFlightEnabled(enabled)
 	return true, enabled and "Flight enabled" or "Flight disabled"
 end
 
+local function setFlySpeed(speed)
+	fly.speed = math.clamp(speed, 1, 5000)
+	return true, "Fly speed set to " .. tostring(fly.speed)
+end
+
 player.CharacterRemoving:Connect(function(character)
 	if fly.root and fly.root:IsDescendantOf(character) then stopFlight() end
 end)
@@ -133,76 +137,60 @@ local eggMotionRoot
 local eggOldPlatformStand
 local eggOldAutoRotate
 local eggOldRootAnchored
+local eggFlightConnection
+local eggFlightAttachment
+local eggFlightVelocity
+local eggFlightOrientation
 local pendingPickupEggId
+local pendingPickupOperationId
 local pickupAttemptToken = 0
-local pickupTransparency = {}
-local transparencyConnection
+local eggAttemptSequence = 0
+local activeEggOperationId
+-- Explicitly widen this variable: Luau otherwise narrows it to the initial literal
+-- and reports later state comparisons inside callbacks as incompatible types.
+local activeEggOperationState: string = "Idle"
+local activeEggModelId
+local eggLogEntries = {}
+local refreshEggLogView
 local pickupCollision = {}
 local noclipActive = false
 local noclipConnection
 local selectedEggZone
 local eggTravelSpeed = 100
+local returnTravelSpeed = 360
+local fixedReturnCFrame = CFrame.new(-8, -18, -1506)
 local autoFarmEnabled = false
 local autoFarmToken = 0
 local savedReturnCFrame
 local runAutofarmCycle
 local slideToEggInZone
 
-local function logCharacterTransparency(character, stage)
-	if not character then
-		print("[EggDebug] transparency", stage, "character missing")
-		return
-	end
-	print("[EggDebug] transparency", stage, character:GetFullName())
-	for _, instance in ipairs(character:GetDescendants()) do
-		if instance:IsA("BasePart") then
-			print("[EggDebug] part", instance:GetFullName(), "LocalTransparencyModifier", instance.LocalTransparencyModifier)
-		elseif instance:IsA("Decal") or instance:IsA("Texture") then
-			print("[EggDebug] visual", instance:GetFullName(), "Transparency", instance.Transparency)
+local function logEggAttempt(kind, operationId, state, eggId, details)
+	local entry = {
+		time = string.format("%.1fs", os.clock()),
+		kind = tostring(kind or "EVENT"),
+		operationId = operationId or activeEggOperationId or 0,
+		state = tostring(state or "Unknown"),
+		eggId = tostring(eggId or "none"),
+		details = tostring(details or ""),
+	}
+	entry.text = string.format("%s  #%03d  %-12s  state=%s  egg=%s%s", entry.time, entry.operationId, entry.kind, entry.state, entry.eggId, entry.details ~= "" and ("  " .. entry.details) or "")
+	if entry.operationId == activeEggOperationId then
+		local stateRank = { Moving = 1, AwaitingServerConfirmation = 2, Returning = 3 }
+		local terminal = { Idle = true, Failed = true, TimedOut = true, Cancelled = true }
+		if terminal[activeEggOperationState] then
+			if entry.state == activeEggOperationState then activeEggOperationState = entry.state end
+		elseif terminal[entry.state] or (stateRank[entry.state] or 0) >= (stateRank[activeEggOperationState] or 0) then
+			activeEggOperationState = entry.state
 		end
 	end
+	table.insert(eggLogEntries, entry)
+	if #eggLogEntries > 120 then table.remove(eggLogEntries, 1) end
+	print("[AdminGUI EggLog] " .. entry.text)
+	if refreshEggLogView then refreshEggLogView() end
 end
 
-local function setPickupTransparency(character, isTransparent)
-	if isTransparent then
-		if not character then return end
-		if transparencyConnection then transparencyConnection:Disconnect(); transparencyConnection = nil end
-		for instance, oldValue in pairs(pickupTransparency) do
-			if instance.Parent then
-				if instance:IsA("BasePart") then
-					instance.LocalTransparencyModifier = oldValue
-				elseif instance:IsA("Decal") or instance:IsA("Texture") then
-					instance.Transparency = oldValue
-				end
-			end
-		end
-		table.clear(pickupTransparency)
-		local function hide(instance)
-			if instance:IsA("BasePart") then
-				pickupTransparency[instance] = instance.LocalTransparencyModifier
-				instance.LocalTransparencyModifier = 1
-			elseif instance:IsA("Decal") or instance:IsA("Texture") then
-				pickupTransparency[instance] = instance.Transparency
-				instance.Transparency = 1
-			end
-		end
-		for _, instance in ipairs(character:GetDescendants()) do hide(instance) end
-		transparencyConnection = character.DescendantAdded:Connect(hide)
-		return
-	end
-	if transparencyConnection then transparencyConnection:Disconnect(); transparencyConnection = nil end
-
-	for instance, oldValue in pairs(pickupTransparency) do
-		if instance.Parent then
-			if instance:IsA("BasePart") then
-				instance.LocalTransparencyModifier = oldValue
-			elseif instance:IsA("Decal") or instance:IsA("Texture") then
-				instance.Transparency = oldValue
-			end
-		end
-	end
-	table.clear(pickupTransparency)
-end
+local restoreEggMotion
 
 local function setPickupNoclip(character, enabled)
 	if enabled then
@@ -216,6 +204,7 @@ local function setPickupNoclip(character, enabled)
 		end
 		for _, instance in ipairs(character:GetDescendants()) do disableCollision(instance) end
 		noclipConnection = character.DescendantAdded:Connect(disableCollision)
+		logEggAttempt("NOCLIP_ON", activeEggOperationId, activeEggOperationState, pendingPickupEggId, "parts=" .. tostring(#character:GetDescendants()))
 		return
 	end
 	if noclipConnection then noclipConnection:Disconnect(); noclipConnection = nil end
@@ -224,11 +213,37 @@ local function setPickupNoclip(character, enabled)
 	end
 	table.clear(pickupCollision)
 	noclipActive = false
+	logEggAttempt("AVATAR_RESTORED", activeEggOperationId, activeEggOperationState, activeEggModelId or pendingPickupEggId,
+		"collision=restored character=" .. tostring(character and character.Name or "missing"))
 end
 
-local function restoreEggMotion()
+player.CharacterRemoving:Connect(function(character)
+	if activeEggOperationState == "Moving" or activeEggOperationState == "AwaitingServerConfirmation" or activeEggOperationState == "Returning" then
+		logEggAttempt("CANCEL", activeEggOperationId, "Cancelled", pendingPickupEggId, "reason=character_removing")
+		pendingPickupEggId = nil
+		pendingPickupOperationId = nil
+		pickupAttemptToken += 1
+		if eggTween then
+			local flight = eggTween
+			eggTween = nil
+			flight:Cancel()
+		else
+			restoreEggMotion()
+		end
+		setPickupNoclip(character, false)
+	end
+end)
+
+restoreEggMotion = function()
+	local hadRoot = eggMotionRoot ~= nil and eggMotionRoot.Parent ~= nil
+	if eggFlightConnection then eggFlightConnection:Disconnect(); eggFlightConnection = nil end
+	if eggFlightVelocity then eggFlightVelocity:Destroy(); eggFlightVelocity = nil end
+	if eggFlightOrientation then eggFlightOrientation:Destroy(); eggFlightOrientation = nil end
+	if eggFlightAttachment then eggFlightAttachment:Destroy(); eggFlightAttachment = nil end
 	if eggMotionRoot and eggMotionRoot.Parent then
 		eggMotionRoot.Anchored = eggOldRootAnchored
+		eggMotionRoot.AssemblyLinearVelocity = Vector3.zero
+		eggMotionRoot.AssemblyAngularVelocity = Vector3.zero
 	end
 	if eggMotionHumanoid and eggMotionHumanoid.Parent then
 		eggMotionHumanoid.PlatformStand = eggOldPlatformStand
@@ -236,72 +251,185 @@ local function restoreEggMotion()
 	end
 	eggMotionRoot = nil
 	eggMotionHumanoid = nil
+	logEggAttempt("MOTION_CLEANUP", activeEggOperationId, activeEggOperationState, activeEggModelId or pendingPickupEggId,
+		"rootRestored=" .. tostring(hadRoot))
 end
 
-local function activateEggStealPrompt(targetEgg)
+local function startEggAutopilot(destination, speed, onReached)
+	local arrivalDistance = 3
+	if eggTween then
+		local previousFlight = eggTween
+		eggTween = nil
+		previousFlight:Cancel()
+	end
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not root or not humanoid then return false, "Character is not ready" end
+
+	eggMotionRoot = root
+	eggMotionHumanoid = humanoid
+	eggOldPlatformStand = humanoid.PlatformStand
+	eggOldAutoRotate = humanoid.AutoRotate
+	eggOldRootAnchored = root.Anchored
+	humanoid.PlatformStand = true
+	humanoid.AutoRotate = false
+	root.Anchored = false
+
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "UniversalAdminEggFlightAttachment"
+	attachment.Parent = root
+	eggFlightAttachment = attachment
+
+	local velocity = Instance.new("LinearVelocity")
+	velocity.Name = "UniversalAdminEggFlightVelocity"
+	velocity.Attachment0 = attachment
+	velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+	velocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+	velocity.ForceLimitsEnabled = false
+	velocity.VectorVelocity = Vector3.zero
+	velocity.Parent = root
+	eggFlightVelocity = velocity
+
+	local orientation = Instance.new("AlignOrientation")
+	orientation.Name = "UniversalAdminEggFlightOrientation"
+	orientation.Attachment0 = attachment
+	orientation.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	orientation.RigidityEnabled = false
+	orientation.Responsiveness = 25
+	orientation.MaxTorque = math.huge
+	orientation.CFrame = root.CFrame
+	orientation.Parent = root
+	eggFlightOrientation = orientation
+
+	local finished = false
+	local handle = {}
+	function handle:Cancel()
+		if finished then return end
+		finished = true
+		if eggTween == self then eggTween = nil end
+		restoreEggMotion()
+	end
+	eggTween = handle
+
+	eggFlightConnection = RunService.Heartbeat:Connect(function(deltaTime)
+		if finished or not root.Parent then
+			handle:Cancel()
+			return
+		end
+		local offset = destination - root.Position
+		local distance = offset.Magnitude
+		if distance <= arrivalDistance then
+			finished = true
+			if eggTween == handle then eggTween = nil end
+			root.CFrame = root.CFrame + offset
+			restoreEggMotion()
+			if onReached then onReached() end
+			return
+		end
+		local direction = offset.Unit
+		local currentSpeed = type(speed) == "function" and speed() or speed
+		-- Bound this frame's travel to the remaining distance. At high speeds the
+		-- old constant velocity could cross the destination between Heartbeats,
+		-- reverse direction on the next frame, and oscillate without arriving.
+		local remainingDistance = math.max(distance - arrivalDistance, 0)
+		local frameDuration = math.max(deltaTime, 1 / 240)
+		local frameSpeedLimit = remainingDistance / frameDuration
+		velocity.VectorVelocity = direction * math.min(math.max(currentSpeed, 0), frameSpeedLimit)
+		orientation.CFrame = CFrame.lookAt(root.Position, root.Position + direction)
+	end)
+	return true
+end
+
+local function activateEggStealPrompt(targetEgg, operationId)
+	if operationId ~= activeEggOperationId or activeEggOperationState ~= "Moving" then
+		logEggAttempt("STALE_CALLBACK", operationId, "Cancelled", targetEgg:GetAttribute("EggId") or targetEgg.Name, "prompt_send_ignored")
+		return
+	end
 	local egg = targetEgg:FindFirstChild("Egg")
-	local defaultEgg = egg and egg:FindFirstChild("default")
-	local promptOrigin = defaultEgg and defaultEgg:FindFirstChild("StealPromptOrigin")
-	local prompt = promptOrigin and promptOrigin:FindFirstChild("StealPrompt")
+	-- Egg visuals vary by zone (for example, SakuraHareEgg in CherryBlossom).
+	-- Search within Egg instead of assuming every variant is named "default".
+	local prompt = egg and egg:FindFirstChild("StealPrompt", true)
 	if not prompt or not prompt:IsA("ProximityPrompt") then
+		logEggAttempt("PROMPT_MISSING", operationId, "Failed", targetEgg:GetAttribute("EggId") or targetEgg.Name, "StealPrompt not found")
 		warn("UniversalAdmin: StealPrompt was not found under", targetEgg:GetFullName())
-		setPickupTransparency(player.Character, false)
 		setPickupNoclip(player.Character, false)
 		return
 	end
 	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-	local promptPart = prompt.Parent and prompt.Parent:IsA("BasePart") and prompt.Parent or nil
+	local promptPart = prompt.Parent
+	while promptPart and promptPart ~= targetEgg and not promptPart:IsA("BasePart") do
+		promptPart = promptPart.Parent
+	end
+	if promptPart and not promptPart:IsA("BasePart") then promptPart = nil end
 	local promptDistance = root and promptPart and (root.Position - promptPart.Position).Magnitude or nil
 	print("[EggDebug] before prompt", targetEgg.Name, prompt:GetFullName(), "Enabled", prompt.Enabled, "HoldDuration", prompt.HoldDuration, "MaxActivationDistance", prompt.MaxActivationDistance, "Distance", promptDistance)
 
+	local modelEggId = targetEgg:GetAttribute("EggId")
+	activeEggModelId = modelEggId or targetEgg.Name
 	pendingPickupEggId = targetEgg.Name
+	pendingPickupOperationId = operationId
+	logEggAttempt("PROMPT_SEND", operationId, "AwaitingServerConfirmation", modelEggId or targetEgg.Name,
+		"model=" .. targetEgg.Name .. " eventExpected=" .. targetEgg.Name .. " prompt=" .. prompt:GetFullName()
+			.. " enabled=" .. tostring(prompt.Enabled) .. " maxDistance=" .. tostring(prompt.MaxActivationDistance)
+			.. " distance=" .. tostring(promptDistance) .. " hold=" .. tostring(prompt.HoldDuration))
 	pickupAttemptToken += 1
 	local attemptToken = pickupAttemptToken
-	local character = player.Character
-	if character then
-		logCharacterTransparency(character, "before hide")
-		setPickupTransparency(character, true)
-		logCharacterTransparency(character, "after hide")
-	end
 	task.delay(8, function()
-		if pendingPickupEggId == targetEgg.Name and pickupAttemptToken == attemptToken then
-			print("[EggDebug] pickup confirmation timed out", targetEgg.Name)
+		if pendingPickupEggId == targetEgg.Name and pendingPickupOperationId == operationId and pickupAttemptToken == attemptToken then
+			logEggAttempt("CONFIRM_TIMEOUT", operationId, "TimedOut", modelEggId or targetEgg.Name, "waited=8s")
 			pendingPickupEggId = nil
-			setPickupTransparency(player.Character, false)
-			logCharacterTransparency(player.Character, "after pickup timeout restore")
+			pendingPickupOperationId = nil
 			setPickupNoclip(player.Character, false)
 			local token = autoFarmToken
 			if autoFarmEnabled then
 				task.delay(1, function()
-					if autoFarmEnabled and token == autoFarmToken and runAutofarmCycle then
+					if autoFarmEnabled and token == autoFarmToken and activeEggOperationId == operationId and activeEggOperationState == "TimedOut" and runAutofarmCycle then
+						logEggAttempt("AUTOFARM_RETRY", operationId, "TimedOut", modelEggId or targetEgg.Name, "reason=confirmation_timeout")
 						runAutofarmCycle(token)
 					end
 				end)
 			end
 		end
 	end)
-	local ok, message = pcall(function()
-		prompt.HoldDuration = 0.01
-		prompt:InputHoldBegin()
-		task.wait(0.03)
-		prompt:InputHoldEnd()
-	end)
-	print("[EggDebug] prompt call", targetEgg.Name, "pcall succeeded", ok, "result", tostring(message), "HoldDuration after", tostring(prompt.HoldDuration))
-	if not ok then
-		pendingPickupEggId = nil
-		pickupAttemptToken += 1
-		setPickupTransparency(player.Character, false)
-		logCharacterTransparency(player.Character, "after prompt error restore")
-		setPickupNoclip(player.Character, false)
-		warn("UniversalAdmin: couldn't activate StealPrompt:", message)
+	local function sendPromptInput(attempt)
+		local ok, message = pcall(function()
+			prompt.HoldDuration = 0.01
+			prompt:InputHoldBegin()
+			task.wait(0.03)
+			prompt:InputHoldEnd()
+		end)
+		logEggAttempt(ok and "PROMPT_INPUT_SENT" or "PROMPT_INPUT_ERROR", operationId,
+			ok and "AwaitingServerConfirmation" or "Failed", modelEggId or targetEgg.Name,
+			"attempt=" .. tostring(attempt) .. " pcall=" .. tostring(ok) .. " result=" .. tostring(message) .. " HoldDuration=" .. tostring(prompt.HoldDuration))
+		if not ok then
+			pendingPickupEggId = nil
+			pendingPickupOperationId = nil
+			pickupAttemptToken += 1
+			setPickupNoclip(player.Character, false)
+			warn("UniversalAdmin: couldn't activate StealPrompt:", message)
+		end
 	end
+	sendPromptInput(1)
+	task.delay(0.6, function()
+		if pendingPickupEggId == targetEgg.Name and pendingPickupOperationId == operationId
+			and pickupAttemptToken == attemptToken and activeEggOperationId == operationId
+			and activeEggOperationState == "AwaitingServerConfirmation" then
+			logEggAttempt("PROMPT_RETRY", operationId, "AwaitingServerConfirmation", modelEggId or targetEgg.Name, "reason=no_confirmation_after_0.6s")
+			sendPromptInput(2)
+		end
+	end)
 end
 
 
-local function slideBackToStartPosition()
+local function slideBackToStartPosition(operationId)
+	if operationId ~= activeEggOperationId or activeEggOperationState == "Cancelled" then
+		logEggAttempt("STALE_CALLBACK", operationId, "Cancelled", pendingPickupEggId, "return_start_ignored")
+		return
+	end
 	if not savedReturnCFrame then
+		logEggAttempt("RETURN_ABORT", operationId, "Failed", activeEggModelId, "saved return position missing")
 		warn("UniversalAdmin: saved return position is missing")
-		setPickupTransparency(player.Character, false)
 		setPickupNoclip(player.Character, false)
 		return
 	end
@@ -310,47 +438,21 @@ local function slideBackToStartPosition()
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	if not root or not humanoid then
-		setPickupTransparency(player.Character, false)
+		logEggAttempt("RETURN_ABORT", operationId, "Failed", activeEggModelId, "character/root/humanoid missing")
 		setPickupNoclip(player.Character, false)
 		return
 	end
 
 	local targetCFrame = savedReturnCFrame
-	local duration = math.max((targetCFrame.Position - root.Position).Magnitude / 70, 0.03)
-	local oldPlatformStand = humanoid.PlatformStand
-	local oldAutoRotate = humanoid.AutoRotate
-	local oldRootAnchored = root.Anchored
-	humanoid.PlatformStand = true
-	humanoid.AutoRotate = false
-	root.Anchored = true
-
-	local tween = TweenService:Create(
-		root,
-		TweenInfo.new(duration, Enum.EasingStyle.Linear),
-		{ CFrame = targetCFrame }
-	)
-	tween.Completed:Connect(function(playbackState)
-		print("[EggDebug] return tween completed", tostring(playbackState), "egg", tostring(pendingPickupEggId))
-		if root.Parent then
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			root.Anchored = oldRootAnchored
-		end
-		if humanoid.Parent then
-			humanoid.PlatformStand = oldPlatformStand
-			humanoid.AutoRotate = oldAutoRotate
-			if not oldPlatformStand then humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end
-		end
-		if playbackState ~= Enum.PlaybackState.Completed then
-			warn("UniversalAdmin: return slide did not complete")
-		end
-		setPickupTransparency(player.Character, false)
-		logCharacterTransparency(player.Character, "after return restore")
+	logEggAttempt("RETURN_START", operationId, "Returning", activeEggModelId,
+		"speed=" .. tostring(returnTravelSpeed) .. " target=(-8,-18,-1506)")
+	local ok, message = startEggAutopilot(targetCFrame.Position, function() return returnTravelSpeed end, function()
 		setPickupNoclip(player.Character, false)
-		if playbackState == Enum.PlaybackState.Completed and autoFarmEnabled then
+		logEggAttempt("RETURN_COMPLETE", operationId, "Idle", activeEggModelId, "avatar collision restoration completed")
+		if autoFarmEnabled then
 			local token = autoFarmToken
 			task.delay(0.6, function()
-				if autoFarmEnabled and token == autoFarmToken and runAutofarmCycle then
+				if autoFarmEnabled and token == autoFarmToken and activeEggOperationId == operationId and activeEggOperationState == "Idle" and runAutofarmCycle then
 					runAutofarmCycle(token)
 				end
 			end)
@@ -358,7 +460,11 @@ local function slideBackToStartPosition()
 			savedReturnCFrame = nil
 		end
 	end)
-	tween:Play()
+	if not ok then
+		logEggAttempt("RETURN_START_ERROR", operationId, "Failed", activeEggModelId, tostring(message))
+		warn("UniversalAdmin: return flight failed:", message)
+		setPickupNoclip(player.Character, false)
+	end
 end
 
 local remotes = ReplicatedStorage:FindFirstChild("Remotes")
@@ -366,19 +472,26 @@ local eggRemotes = remotes and remotes:FindFirstChild("Eggs")
 local eggPickedUpEvent = eggRemotes and eggRemotes:FindFirstChild("EggPickedUp")
 if eggPickedUpEvent and eggPickedUpEvent:IsA("RemoteEvent") then
 	eggPickedUpEvent.OnClientEvent:Connect(function(eggId, pickerUserId)
-		print("[EggDebug] EggPickedUp received", "eggId", tostring(eggId), "pickerUserId", tostring(pickerUserId), "expected", tostring(pendingPickupEggId), "localUserId", tostring(player.UserId))
+		local operationId = pendingPickupOperationId or activeEggOperationId
+		logEggAttempt("CONFIRM_RECEIVED", operationId, activeEggOperationState, eggId,
+			"picker=" .. tostring(pickerUserId) .. " expected=" .. tostring(pendingPickupEggId) .. " localUser=" .. tostring(player.UserId))
+		if not pendingPickupOperationId or operationId ~= activeEggOperationId or activeEggOperationState ~= "AwaitingServerConfirmation" then
+			logEggAttempt("CONFIRM_IGNORED", operationId, activeEggOperationState, eggId, "reason=no_current_matching_operation")
+			return
+		end
 		if not pendingPickupEggId or tostring(eggId) ~= pendingPickupEggId then
-			print("[EggDebug] pickup event ignored: egg ID did not match")
+			logEggAttempt("CONFIRM_IGNORED", operationId, "AwaitingServerConfirmation", eggId, "reason=egg_identifier_mismatch")
 			return
 		end
 		if pickerUserId ~= nil and tostring(pickerUserId) ~= tostring(player.UserId) then
-			print("[EggDebug] pickup event ignored: picker user ID did not match")
+			logEggAttempt("CONFIRM_IGNORED", operationId, "AwaitingServerConfirmation", eggId, "reason=picker_user_mismatch")
 			return
 		end
-		print("[EggDebug] pickup event matched; starting return")
+		logEggAttempt("CONFIRM_MATCHED", operationId, "Returning", eggId, "server confirmation accepted")
 		pendingPickupEggId = nil
+		pendingPickupOperationId = nil
 		pickupAttemptToken += 1
-		task.spawn(slideBackToStartPosition)
+		task.spawn(slideBackToStartPosition, operationId)
 	end)
 else
 	warn("UniversalAdmin: optional EggPickedUp RemoteEvent is unavailable; return confirmation is disabled")
@@ -413,14 +526,37 @@ local function diagnoseActiveEggs()
 	return true, "Printed " .. tostring(count) .. " egg models to Output"
 end
 
-slideToEggInZone = function(zoneName)
+slideToEggInZone = function(zoneName, source)
+	if activeEggOperationId and activeEggOperationState ~= "Idle" and activeEggOperationState ~= "Failed" and activeEggOperationState ~= "TimedOut" and activeEggOperationState ~= "Cancelled" then
+		logEggAttempt("CANCEL", activeEggOperationId, "Cancelled", pendingPickupEggId, "reason=superseded_by_new_attempt")
+	end
+	pendingPickupEggId = nil
+	pendingPickupOperationId = nil
+	pickupAttemptToken += 1
+	if eggTween then
+		local previousFlight = eggTween
+		eggTween = nil
+		previousFlight:Cancel()
+	end
+	setPickupNoclip(player.Character, false)
+	eggAttemptSequence += 1
+	local operationId = eggAttemptSequence
+	activeEggOperationId = operationId
+	activeEggOperationState = "Moving"
+	logEggAttempt("FARM_TRY", operationId, "Moving", "unknown", "source=" .. tostring(source or "Go") .. " zone=" .. tostring(zoneName))
 	local activeEggs = workspace:FindFirstChild("ActiveEggs")
-	if not activeEggs then return false, "workspace.ActiveEggs was not found" end
+	if not activeEggs then
+		logEggAttempt("FARM_FAIL", operationId, "Failed", "unknown", "workspace.ActiveEggs_missing")
+		return false, "workspace.ActiveEggs was not found"
+	end
 
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not root or not humanoid then return false, "Character is not ready" end
+	if not root or not humanoid then
+		logEggAttempt("FARM_FAIL", operationId, "Failed", "unknown", "character_not_ready")
+		return false, "Character is not ready"
+	end
 
 	local targetEgg
 	local nearestDistance = math.huge
@@ -443,61 +579,55 @@ slideToEggInZone = function(zoneName)
 		for name in pairs(seenZones) do table.insert(zoneNames, name) end
 		table.sort(zoneNames)
 		local detail = #zoneNames > 0 and (" Zones seen: " .. table.concat(zoneNames, ", ")) or " No Zone attributes found."
+		logEggAttempt("FARM_FAIL", operationId, "Failed", "unknown", "zone_not_found=" .. tostring(zoneName) .. detail)
 		return false, "No " .. zoneName .. " egg found in ActiveEggs." .. detail
 	end
-	if not autoFarmEnabled then savedReturnCFrame = root.CFrame end
-	pendingPickupEggId = nil
-	pickupAttemptToken += 1
-
-	if eggTween then
-		local previousTween = eggTween
-		eggTween = nil
-		previousTween:Cancel()
-		restoreEggMotion()
-	end
+	local modelEggId = targetEgg:GetAttribute("EggId")
+	activeEggModelId = modelEggId or targetEgg.Name
+	logEggAttempt("EGG_SELECTED", operationId, "Moving", modelEggId or targetEgg.Name,
+		"model=" .. targetEgg.Name .. " zone=" .. tostring(targetEgg:GetAttribute("Zone")) .. " distance=" .. tostring(math.floor(nearestDistance)))
+	savedReturnCFrame = fixedReturnCFrame
 	if fly.enabled then stopFlight() end
 	setPickupNoclip(character, true)
 
-	eggMotionHumanoid = humanoid
-	eggMotionRoot = root
-	eggOldPlatformStand = humanoid.PlatformStand
-	eggOldAutoRotate = humanoid.AutoRotate
-	eggOldRootAnchored = root.Anchored
-	humanoid.PlatformStand = true
-	humanoid.AutoRotate = false
-	root.Anchored = true
-	local raisedCFrame = root.CFrame + Vector3.new(0, 2, 0)
-	root.CFrame = raisedCFrame
-
-	local targetPosition = targetEgg:GetPivot().Position + Vector3.new(0, 2, 0)
-	local distance = (targetPosition - raisedCFrame.Position).Magnitude
-	local duration = math.max(distance / eggTravelSpeed, 0.03)
-	local targetCFrame = raisedCFrame + (targetPosition - raisedCFrame.Position)
-	local tween = TweenService:Create(
-		root,
-		TweenInfo.new(duration, Enum.EasingStyle.Linear),
-		{ CFrame = targetCFrame }
-	)
-	eggTween = tween
-	tween.Completed:Connect(function(playbackState)
-		if eggTween ~= tween then return end
-		eggTween = nil
-		restoreEggMotion()
-		if playbackState == Enum.PlaybackState.Completed then
-			task.spawn(activateEggStealPrompt, targetEgg)
+	local targetPosition
+	local prompt = targetEgg:FindFirstChild("StealPrompt", true)
+	local promptPart = prompt and prompt.Parent
+	while promptPart and promptPart ~= targetEgg and not promptPart:IsA("BasePart") do
+		promptPart = promptPart.Parent
+	end
+	if promptPart and promptPart:IsA("BasePart") then
+		targetPosition = promptPart.Position + Vector3.new(0, 2, 0)
+	else
+		targetPosition = targetEgg:GetPivot().Position + Vector3.new(0, 2, 0)
+	end
+	local ok, message = startEggAutopilot(targetPosition, eggTravelSpeed, function()
+		if activeEggOperationId ~= operationId or activeEggOperationState == "Cancelled" then
+			logEggAttempt("STALE_CALLBACK", operationId, "Cancelled", modelEggId or targetEgg.Name, "outbound_completion_ignored")
+			return
 		end
+		logEggAttempt("ARRIVED_AT_EGG", operationId, "Moving", modelEggId or targetEgg.Name, "prompt_phase_starting")
+		task.spawn(activateEggStealPrompt, targetEgg, operationId)
 	end)
-	tween:Play()
-	return true, "Sliding to " .. targetEgg.Name
+	if not ok then
+		logEggAttempt("FARM_FAIL", operationId, "Failed", modelEggId or targetEgg.Name, "autopilot_start=" .. tostring(message))
+		setPickupNoclip(character, false)
+		return false, message
+	end
+	logEggAttempt("OUTBOUND_START", operationId, "Moving", modelEggId or targetEgg.Name, "speed=" .. tostring(eggTravelSpeed))
+	return true, "Flying to " .. targetEgg.Name
 end
 
 runAutofarmCycle = function(token)
 	if not autoFarmEnabled or token ~= autoFarmToken then return end
-	local ok, message = slideToEggInZone(selectedEggZone)
+	local ok, message = slideToEggInZone(selectedEggZone, "Autofarm")
 	if not ok then
+		logEggAttempt("AUTOFARM_RETRY_SCHEDULED", activeEggOperationId, "Failed", "unknown", tostring(message))
 		warn("UniversalAdmin autofarm:", message)
+		local failedOperationId = activeEggOperationId
 		task.delay(2, function()
-			if autoFarmEnabled and token == autoFarmToken then
+			if autoFarmEnabled and token == autoFarmToken and activeEggOperationId == failedOperationId and activeEggOperationState == "Failed" then
+				logEggAttempt("AUTOFARM_RETRY", failedOperationId, "Failed", "unknown", tostring(message))
 				runAutofarmCycle(token)
 			end
 		end)
@@ -512,20 +642,20 @@ local function setAutofarmEnabled(enabled)
 		local character = player.Character
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		if not root then return false, "Character is not ready" end
-		savedReturnCFrame = root.CFrame
+		savedReturnCFrame = fixedReturnCFrame
 	end
 	autoFarmEnabled = enabled == true
 	autoFarmToken += 1
 	if not autoFarmEnabled then
+		logEggAttempt("CANCEL", activeEggOperationId, "Cancelled", pendingPickupEggId, "reason=autofarm_disabled")
 		pendingPickupEggId = nil
+		pendingPickupOperationId = nil
 		pickupAttemptToken += 1
 		if eggTween then
 			local previousTween = eggTween
 			eggTween = nil
 			previousTween:Cancel()
-			restoreEggMotion()
 		end
-		setPickupTransparency(player.Character, false)
 		setPickupNoclip(player.Character, false)
 		if not eggTween then savedReturnCFrame = nil end
 		return true, "Autofarm stopped"
@@ -535,8 +665,7 @@ local function setAutofarmEnabled(enabled)
 	return true, "Autofarm started: " .. selectedEggZone
 end
 
--- Add place-specific pages under the matching place ID. This table is embedded
--- so the entire prototype can be pasted and run as one client script.
+-- Legacy feature data stays here while new places live in Features/<PlaceId>.lua.
 local featuresByPlaceId = {
 	["120227620536802"] = {
 		Title = "Game Feature Preview",
@@ -593,6 +722,13 @@ local featuresByPlaceId = {
 				description = "Find the nearest egg in a selected zone",
 				actions = {},
 			},
+			{
+				id = "egg_logs",
+				icon = "LOG",
+				title = "Egg Logs",
+				description = "Pickup sends, farm attempts, confirmations, and failures",
+				actions = {},
+			},
 		},
 	},
 }
@@ -623,9 +759,11 @@ actionColorsByName.fly = Color3.fromRGB(116, 105, 255)
 actionColorsByName.fly_speed = Color3.fromRGB(72, 82, 105)
 actionColorsByName.player = Color3.fromRGB(116, 105, 255)
 actionColorsByName.eggs = Color3.fromRGB(222, 117, 166)
+actionColorsByName.egg_logs = Color3.fromRGB(83, 159, 214)
 actionColorsByName.egg_area = Color3.fromRGB(63, 73, 94)
 actionColorsByName.egg_go = Color3.fromRGB(222, 117, 166)
 actionColorsByName.egg_speed = Color3.fromRGB(72, 82, 105)
+actionColorsByName.egg_return_speed = Color3.fromRGB(83, 159, 214)
 actionColorsByName.autofarm = Color3.fromRGB(99, 164, 115)
 
 selectedEggZone = eggZones[1].zone or eggZones[1].title
@@ -649,10 +787,10 @@ table.insert(eggsActions, {
 table.insert(eggsActions, {
 	id = "egg_go",
 	title = "Go to selected area",
-	description = "Pickup, then return to the position where you started",
+	description = "Pickup, then return to fixed point -8, -18, -1506",
 	kind = "button",
 	buttonText = "Go",
-	run = function() return slideToEggInZone(selectedEggZone) end,
+	run = function() return slideToEggInZone(selectedEggZone, "Go") end,
 })
 table.insert(eggsActions, {
 	id = "egg_speed",
@@ -668,6 +806,19 @@ table.insert(eggsActions, {
 	end,
 })
 table.insert(eggsActions, {
+	id = "egg_return_speed",
+	title = "Return speed",
+	description = "Return speed from 1 to 5000 studs per second",
+	kind = "number",
+	value = returnTravelSpeed,
+	min = 1,
+	max = 5000,
+	run = function(value)
+		returnTravelSpeed = value
+		return true, "Return speed set to " .. tostring(value)
+	end,
+})
+table.insert(eggsActions, {
 	id = "egg_diagnostics",
 	title = "Diagnose eggs",
 	description = "Print egg zones, positions, and prompt paths to Output",
@@ -678,13 +829,35 @@ table.insert(eggsActions, {
 table.insert(eggsActions, {
 	id = "autofarm",
 	title = "Autofarm",
-	description = "Repeat pickup and return to your saved starting position",
+	description = "Repeat pickup and return to fixed point -8, -18, -1506",
 	kind = "toggle",
 	default = false,
 	run = setAutofarmEnabled,
 })
 
-local feature = featuresByPlaceId[tostring(game.PlaceId)] or {
+local feature
+local featureFolder = script.Parent:FindFirstChild("Features")
+local featureModule = featureFolder and featureFolder:FindFirstChild(tostring(game.PlaceId))
+if featureModule and featureModule:IsA("ModuleScript") then
+	local loaded, featureBuilder = pcall(require, featureModule)
+	if loaded and type(featureBuilder) == "function" then
+		local built, result = pcall(featureBuilder, {
+			setFlightEnabled = setFlightEnabled,
+			setFlySpeed = setFlySpeed,
+		})
+		if built and type(result) == "table" then
+			feature = result
+		else
+			warn("UniversalAdmin: place feature builder failed:", result)
+		end
+	elseif loaded and type(featureBuilder) == "table" then
+		feature = featureBuilder
+	else
+		warn("UniversalAdmin: couldn't load place feature:", featureBuilder)
+	end
+end
+
+feature = feature or featuresByPlaceId[tostring(game.PlaceId)] or {
 	Title = "Universal Admin Preview",
 	Pages = {
 		{
@@ -722,15 +895,15 @@ if oldGui then
 end
 
 local theme = {
-	background = Color3.fromRGB(17, 19, 25),
-	surface = Color3.fromRGB(25, 28, 36),
-	card = Color3.fromRGB(32, 36, 46),
-	cardHover = Color3.fromRGB(39, 44, 56),
-	line = Color3.fromRGB(48, 53, 66),
-	text = Color3.fromRGB(240, 242, 248),
-	muted = Color3.fromRGB(151, 159, 176),
-	accent = Color3.fromRGB(116, 105, 255),
-	good = Color3.fromRGB(96, 204, 151),
+	background = Color3.fromRGB(14, 17, 23),
+	surface = Color3.fromRGB(20, 24, 32),
+	card = Color3.fromRGB(27, 32, 42),
+	cardHover = Color3.fromRGB(34, 40, 52),
+	line = Color3.fromRGB(43, 51, 65),
+	text = Color3.fromRGB(241, 244, 250),
+	muted = Color3.fromRGB(145, 155, 174),
+	accent = Color3.fromRGB(93, 142, 255),
+	good = Color3.fromRGB(77, 190, 139),
 }
 
 local function round(instance, radius)
@@ -771,7 +944,7 @@ local window = Instance.new("Frame")
 window.Name = "Window"
 window.AnchorPoint = Vector2.new(0.5, 0.5)
 window.Position = UDim2.fromScale(0.5, 0.5)
-window.Size = UDim2.new(0.72, 0, 0.70, 0)
+window.Size = UDim2.new(0.64, 0, 0.66, 0)
 window.BackgroundColor3 = theme.background
 window.Visible = true
 window.Parent = gui
@@ -779,38 +952,39 @@ round(window, 14)
 stroke(window, theme.line)
 
 local sizeLimit = Instance.new("UISizeConstraint")
-sizeLimit.MinSize = Vector2.new(480, 320)
-sizeLimit.MaxSize = Vector2.new(980, 680)
+sizeLimit.MinSize = Vector2.new(500, 350)
+sizeLimit.MaxSize = Vector2.new(860, 600)
 sizeLimit.Parent = window
 
 local sidebar = Instance.new("Frame")
 sidebar.Name = "Sidebar"
-sidebar.Size = UDim2.new(0, 180, 1, 0)
+sidebar.Size = UDim2.new(0, 154, 1, 0)
 sidebar.BackgroundColor3 = theme.surface
 sidebar.BorderSizePixel = 0
 sidebar.Parent = window
 round(sidebar, 14)
 
 local sideCover = Instance.new("Frame")
-sideCover.Size = UDim2.new(0, 16, 1, 0)
-sideCover.Position = UDim2.new(1, -16, 0, 0)
+sideCover.Size = UDim2.new(0, 14, 1, 0)
+sideCover.Position = UDim2.new(1, -14, 0, 0)
 sideCover.BackgroundColor3 = theme.surface
 sideCover.BorderSizePixel = 0
 sideCover.Parent = sidebar
 
 local brand = label(sidebar, "◈  UNIVERSAL", 16, theme.text, Enum.Font.GothamBold)
-brand.Position = UDim2.fromOffset(20, 20)
-brand.Size = UDim2.new(1, -36, 0, 28)
+brand.Position = UDim2.fromOffset(16, 18)
+brand.Size = UDim2.new(1, -28, 0, 25)
+brand.TextSize = 14
 
 local gameName = label(sidebar, feature.Title or "Admin Panel", 12, theme.muted)
-gameName.Position = UDim2.fromOffset(20, 49)
-gameName.Size = UDim2.new(1, -36, 0, 22)
+gameName.Position = UDim2.fromOffset(16, 44)
+gameName.Size = UDim2.new(1, -28, 0, 20)
 gameName.TextTruncate = Enum.TextTruncate.AtEnd
 
 local nav = Instance.new("ScrollingFrame")
 nav.Name = "Navigation"
-nav.Position = UDim2.fromOffset(12, 88)
-nav.Size = UDim2.new(1, -24, 1, -104)
+nav.Position = UDim2.fromOffset(9, 78)
+nav.Size = UDim2.new(1, -18, 1, -92)
 nav.BackgroundTransparency = 1
 nav.BorderSizePixel = 0
 nav.ScrollBarThickness = 3
@@ -822,30 +996,39 @@ local navLayout = Instance.new("UIListLayout")
 navLayout.Padding = UDim.new(0, 5)
 navLayout.Parent = nav
 
+local navDivider = Instance.new("Frame")
+navDivider.Name = "NavDivider"
+navDivider.Position = UDim2.fromOffset(15, 70)
+navDivider.Size = UDim2.new(1, -30, 0, 1)
+navDivider.BackgroundColor3 = theme.line
+navDivider.BorderSizePixel = 0
+navDivider.Parent = sidebar
+
 local body = Instance.new("Frame")
 body.Name = "Content"
-body.Position = UDim2.new(0, 180, 0, 0)
-body.Size = UDim2.new(1, -180, 1, 0)
+body.Position = UDim2.new(0, 154, 0, 0)
+body.Size = UDim2.new(1, -154, 1, 0)
 body.BackgroundTransparency = 1
 body.Parent = window
 
 local header = Instance.new("Frame")
 header.Name = "Header"
-header.Size = UDim2.new(1, 0, 0, 76)
+header.Size = UDim2.new(1, 0, 0, 72)
 header.BackgroundTransparency = 1
 header.Parent = body
 
 local pageTitle = label(header, "Overview", 22, theme.text, Enum.Font.GothamBold)
-pageTitle.Position = UDim2.fromOffset(24, 13)
-pageTitle.Size = UDim2.new(1, -190, 0, 30)
+pageTitle.Position = UDim2.fromOffset(20, 10)
+pageTitle.Size = UDim2.new(1, -190, 0, 28)
+pageTitle.TextSize = 20
 
 local pageSubtitle = label(header, "Choose an action to get started", 12, theme.muted)
-pageSubtitle.Position = UDim2.fromOffset(25, 44)
-pageSubtitle.Size = UDim2.new(1, -190, 0, 18)
+pageSubtitle.Position = UDim2.fromOffset(21, 39)
+pageSubtitle.Size = UDim2.new(1, -190, 0, 17)
 
 local search = Instance.new("TextBox")
 search.Name = "Search"
-search.PlaceholderText = "⌕   Search actions"
+search.PlaceholderText = "⌕  Filter actions"
 search.Text = ""
 search.ClearTextOnFocus = false
 search.TextSize = 13
@@ -853,16 +1036,16 @@ search.Font = Enum.Font.Gotham
 search.TextColor3 = theme.text
 search.PlaceholderColor3 = theme.muted
 search.BackgroundColor3 = theme.surface
-search.Position = UDim2.new(1, -176, 0, 23)
-search.Size = UDim2.fromOffset(148, 34)
+search.Position = UDim2.new(1, -165, 0, 19)
+search.Size = UDim2.fromOffset(142, 32)
 search.Parent = header
 round(search, 8)
 stroke(search)
 
 local content = Instance.new("ScrollingFrame")
 content.Name = "ActionList"
-content.Position = UDim2.fromOffset(24, 82)
-content.Size = UDim2.new(1, -48, 1, -112)
+content.Position = UDim2.fromOffset(20, 78)
+content.Size = UDim2.new(1, -40, 1, -108)
 content.BackgroundTransparency = 1
 content.BorderSizePixel = 0
 content.ScrollBarThickness = 4
@@ -872,17 +1055,18 @@ content.CanvasSize = UDim2.new()
 content.Parent = body
 
 local contentLayout = Instance.new("UIListLayout")
-contentLayout.Padding = UDim.new(0, 10)
+contentLayout.Padding = UDim.new(0, 8)
 contentLayout.Parent = content
 
-local status = label(body, "Click game view for controls  ·  RightShift hides panel", 11, theme.muted)
-status.Position = UDim2.new(0, 24, 1, -24)
-status.Size = UDim2.new(1, -48, 0, 16)
+local status = label(body, "RightShift hides panel  ·  Drag header to move", 10, theme.muted)
+status.Position = UDim2.new(0, 20, 1, -23)
+status.Size = UDim2.new(1, -40, 0, 15)
 
 local selectedPage
 local navButtons = {}
 local statusToken = 0
 local openDropdownMenu
+local activeSliderDrag
 
 local function setStatus(message, success)
 	statusToken += 1
@@ -891,16 +1075,77 @@ local function setStatus(message, success)
 	status.TextColor3 = success and theme.good or theme.muted
 	task.delay(2.5, function()
 		if status.Parent and statusToken == thisToken then
-			status.Text = "Click game view for controls  ·  RightShift hides panel"
+			status.Text = "RightShift hides panel  ·  Drag header to move"
 			status.TextColor3 = theme.muted
 		end
 	end)
 end
 
+UserInputService.InputChanged:Connect(function(input)
+	if activeSliderDrag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		activeSliderDrag.update(input.Position.X)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if activeSliderDrag and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+		local finishedSlider = activeSliderDrag
+		activeSliderDrag = nil
+		setStatus(finishedSlider.title .. " set to " .. tostring(finishedSlider.value()), true)
+	end
+end)
+
 local function clearContent()
 	for _, child in ipairs(content:GetChildren()) do
 		if child ~= contentLayout then child:Destroy() end
 	end
+end
+
+refreshEggLogView = function()
+	if not selectedPage or selectedPage.id ~= "egg_logs" then return end
+	clearContent()
+	local toolbar = Instance.new("Frame")
+	toolbar.Name = "EggLogToolbar"
+	toolbar.Size = UDim2.new(1, -4, 0, 38)
+	toolbar.BackgroundTransparency = 1
+	toolbar.Parent = content
+	local countLabel = label(toolbar, "Recent farm and pickup events  ·  " .. tostring(#eggLogEntries) .. "/120", 11, theme.muted)
+	countLabel.Size = UDim2.new(1, -92, 1, 0)
+	local clearButton = Instance.new("TextButton")
+	clearButton.Name = "ClearEggLog"
+	clearButton.AnchorPoint = Vector2.new(1, 0.5)
+	clearButton.Position = UDim2.new(1, 0, 0.5, 0)
+	clearButton.Size = UDim2.fromOffset(78, 28)
+	clearButton.BackgroundColor3 = theme.surface
+	clearButton.Text = "Clear log"
+	clearButton.TextColor3 = theme.text
+	clearButton.TextSize = 10
+	clearButton.Font = Enum.Font.GothamMedium
+	clearButton.Parent = toolbar
+	round(clearButton, 7)
+	stroke(clearButton, theme.line, 0.1)
+	clearButton.Activated:Connect(function()
+		table.clear(eggLogEntries)
+		refreshEggLogView()
+	end)
+	for index = #eggLogEntries, math.max(1, #eggLogEntries - 79), -1 do
+		local entry = eggLogEntries[index]
+		local row = Instance.new("Frame")
+		row.Name = "EggLogEntry_" .. tostring(entry.operationId) .. "_" .. tostring(index)
+		row.Size = UDim2.new(1, -4, 0, 58)
+		row.BackgroundColor3 = theme.card
+		row.Parent = content
+		round(row, 8)
+		stroke(row, theme.line, 0.25)
+		local rowText = label(row, entry.text, 10, theme.text, Enum.Font.Code)
+		rowText.Position = UDim2.fromOffset(10, 5)
+		rowText.Size = UDim2.new(1, -20, 1, -10)
+		rowText.TextWrapped = true
+		rowText.TextYAlignment = Enum.TextYAlignment.Top
+		rowText.TextTruncate = Enum.TextTruncate.AtEnd
+		rowText.TextSelectable = true
+	end
+	content.CanvasPosition = Vector2.zero
 end
 
 local function renderPage(page)
@@ -912,44 +1157,58 @@ local function renderPage(page)
 		button.TextColor3 = navPage == page and theme.text or theme.muted
 	end
 	clearContent()
+	if page.id == "egg_logs" then
+		refreshEggLogView()
+		return
+	end
 	local query = string.lower(search.Text)
 	for _, action in ipairs(page.actions or {}) do
 		local searchable = string.lower((action.title or "") .. " " .. (action.description or ""))
 		if query == "" or string.find(searchable, query, 1, true) then
 			local card = Instance.new("Frame")
 			card.Name = action.id or "ActionCard"
-			card.Size = UDim2.new(1, -5, 0, 78)
+			card.Size = UDim2.new(1, -4, 0, 70)
 			card.BackgroundColor3 = theme.card
 			card.Parent = content
-			round(card, 10)
-			stroke(card, actionColorsByName[action.id], 0.45)
+			round(card, 9)
+			stroke(card, theme.line, 0.15)
+
+			local accentBar = Instance.new("Frame")
+			accentBar.Name = "Accent"
+			accentBar.Position = UDim2.fromOffset(0, 10)
+			accentBar.Size = UDim2.new(0, 3, 1, -20)
+			accentBar.BackgroundColor3 = actionColorsByName[action.id] or theme.accent
+			accentBar.BorderSizePixel = 0
+			accentBar.Parent = card
+			round(accentBar, 3)
 
 			local titleText = label(card, action.title or "Untitled action", 14, theme.text, Enum.Font.GothamMedium)
-			titleText.Position = UDim2.fromOffset(15, 12)
-			titleText.Size = UDim2.new(1, -145, 0, 22)
+			titleText.Position = UDim2.fromOffset(14, 9)
+			titleText.Size = UDim2.new(1, -150, 0, 22)
 			local description = label(card, action.description or "", 11, theme.muted)
-			description.Position = UDim2.fromOffset(15, 38)
-			description.Size = UDim2.new(1, -145, 0, 22)
+			description.Position = UDim2.fromOffset(14, 34)
+			description.Size = UDim2.new(1, -150, 0, 20)
 			description.TextTruncate = Enum.TextTruncate.AtEnd
 
 			local isNumber = action.kind == "number"
 			local isDropdown = action.kind == "dropdown"
+			local isSlider = action.kind == "slider"
 			local control = Instance.new(isNumber and "TextBox" or "TextButton")
 			control.Name = action.id or "ActionControl"
 			control.AnchorPoint = Vector2.new(1, 0.5)
-			control.Position = UDim2.new(1, -14, 0.5, 0)
-			control.Size = UDim2.fromOffset(action.kind == "toggle" and 58 or (isNumber and 82 or (isDropdown and 132 or 100)), 32)
+			control.Position = UDim2.new(1, -11, 0.5, 0)
+			control.Size = UDim2.fromOffset(action.kind == "toggle" and 56 or (isNumber and 76 or (isDropdown and 118 or (isSlider and 130 or 88))), isSlider and 36 or 30)
 			control.Font = Enum.Font.GothamMedium
-			control.TextSize = 12
+			control.TextSize = 11
 			control.TextColor3 = theme.text
 			control.BackgroundColor3 = actionColorsByName[action.id] or theme.accent
 			control.Parent = card
-			round(control, 8)
+			round(control, 7)
 
 			local enabled = action.default == true
 			local numberValue = action.value or action.min or 0
 			local function updateToggle()
-				control.Text = enabled and "ON" or "OFF"
+				control.Text = enabled and "ON  ●" or "○  OFF"
 				control.BackgroundColor3 = enabled and theme.good or theme.line
 			end
 			if action.kind == "toggle" then
@@ -959,6 +1218,70 @@ local function renderPage(page)
 				control.PlaceholderText = "Value"
 				control.ClearTextOnFocus = false
 				control.BackgroundColor3 = theme.surface
+				stroke(control, theme.line, 0.1)
+			elseif isSlider then
+				control.Text = ""
+				control.AutoButtonColor = false
+				control.BackgroundColor3 = theme.surface
+				stroke(control, theme.line, 0.1)
+				local sliderValue = math.clamp(action.value or action.min or 0, action.min or 0, action.max or 100)
+				local valueLabel = label(control, tostring(sliderValue), 10, theme.text, Enum.Font.GothamMedium)
+				valueLabel.Position = UDim2.fromOffset(8, 1)
+				valueLabel.Size = UDim2.new(1, -16, 0, 14)
+				valueLabel.TextXAlignment = Enum.TextXAlignment.Center
+				local track = Instance.new("Frame")
+				track.Name = "Track"
+				track.Position = UDim2.new(0, 10, 1, -10)
+				track.Size = UDim2.new(1, -20, 0, 4)
+				track.BackgroundColor3 = theme.line
+				track.BorderSizePixel = 0
+				track.Parent = control
+				round(track, 3)
+				local fill = Instance.new("Frame")
+				fill.Name = "Fill"
+				fill.Size = UDim2.new(0, 0, 1, 0)
+				fill.BackgroundColor3 = actionColorsByName[action.id] or theme.accent
+				fill.BorderSizePixel = 0
+				fill.Parent = track
+				round(fill, 3)
+				local knob = Instance.new("Frame")
+				knob.Name = "Knob"
+				knob.AnchorPoint = Vector2.new(0.5, 0.5)
+				knob.Position = UDim2.fromScale(0, 0.5)
+				knob.Size = UDim2.fromOffset(10, 10)
+				knob.BackgroundColor3 = theme.text
+				knob.BorderSizePixel = 0
+				knob.Parent = track
+				round(knob, 5)
+				local initialFraction = (sliderValue - (action.min or 0)) / math.max((action.max or 100) - (action.min or 0), 1)
+				fill.Size = UDim2.fromScale(initialFraction, 1)
+				knob.Position = UDim2.fromScale(initialFraction, 0.5)
+				local function setSliderValueFromX(x)
+					local range = math.max(track.AbsoluteSize.X, 1)
+					local fraction = math.clamp((x - track.AbsolutePosition.X) / range, 0, 1)
+					local minimum = action.min or 0
+					local maximum = action.max or 100
+					sliderValue = math.floor(minimum + (maximum - minimum) * fraction + 0.5)
+					action.value = sliderValue
+					local normalized = (sliderValue - minimum) / math.max(maximum - minimum, 1)
+					fill.Size = UDim2.fromScale(normalized, 1)
+					knob.Position = UDim2.fromScale(normalized, 0.5)
+					valueLabel.Text = tostring(sliderValue)
+					local ok, result, message = pcall(action.run or function() return true end, sliderValue)
+					if not ok or result == false then
+						setStatus((not ok and tostring(result)) or message or "Slider update failed", false)
+					end
+				end
+				control.InputBegan:Connect(function(input)
+					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+						activeSliderDrag = {
+							title = action.title or "Speed",
+							update = setSliderValueFromX,
+							value = function() return sliderValue end,
+						}
+						setSliderValueFromX(input.Position.X)
+					end
+				end)
 			elseif isDropdown then
 				control.Text = tostring(action.value or (action.options and action.options[1]) or "Select") .. "  ▾"
 			else
@@ -1073,12 +1396,12 @@ end
 for _, page in ipairs(feature.Pages or {}) do
 	local button = Instance.new("TextButton")
 	button.Name = page.id or "Page"
-	button.Size = UDim2.new(1, 0, 0, 38)
+	button.Size = UDim2.new(1, 0, 0, 35)
 	button.BackgroundColor3 = theme.surface
 	button.BackgroundTransparency = 0
 	button.Text = "   " .. (page.icon or "•") .. "   " .. (page.title or "Page")
 	button.TextColor3 = theme.muted
-	button.TextSize = 13
+	button.TextSize = 12
 	button.TextXAlignment = Enum.TextXAlignment.Left
 	button.Font = Enum.Font.GothamMedium
 	button.Parent = nav
@@ -1126,3 +1449,5 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		window.Visible = not window.Visible
 	end
 end)
+
+return true
